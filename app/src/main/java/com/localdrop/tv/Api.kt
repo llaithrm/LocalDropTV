@@ -1,0 +1,566 @@
+package com.localdrop.tv
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.thread
+import kotlin.concurrent.withLock
+import kotlin.random.Random
+
+/**
+ * The same HTTP API as LocalDrop Pro on Windows (studio_server.py, port 8765),
+ * so the same localdrop.html page works against this phone.
+ */
+class Api(private val ctx: Context) {
+    private val main = Handler(Looper.getMainLooper())
+    private var pageCache: ByteArray? = null
+
+    private fun page(): ByteArray {
+        pageCache?.let { return it }
+        val b = ctx.assets.open("localdrop.html").use { it.readBytes() }
+        pageCache = b
+        return b
+    }
+
+    private fun cid(r: Req): String = (r.h("x-cid").ifEmpty { r.q("cid") }).take(48)
+
+    private fun authorized(r: Req): Boolean {
+        val t = Cfg.authToken()
+        if (t.isEmpty() || r.isLocal) return true
+        return r.h("x-auth") == t || r.q("auth") == t
+    }
+
+    fun handle(r: Req) {
+        try {
+            when (r.method) {
+                "GET", "HEAD" -> get(r)
+                "POST" -> post(r)
+                "DELETE" -> delete(r)
+                "OPTIONS" -> {
+                    Http.head(r, 204, null, 0, mapOf("Access-Control-Allow-Origin" to "*",
+                        "Access-Control-Allow-Headers" to "*", "Access-Control-Allow-Methods" to "GET, POST, DELETE"))
+                    r.out.flush()
+                }
+                else -> Http.err(r, 400, "bad method")
+            }
+        } catch (e: Exception) {
+            try {
+                Http.err(r, 500, e.toString())
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // ================================================================== GET
+    private fun get(r: Req) {
+        val p = r.path
+        when (p) {
+            "/api/ping" -> return Http.json(r, JSONObject()
+                .put("app", "localdrop").put("name", Cfg.name).put("v", 4).put("ver", Cfg.VERSION)
+                .put("pid", android.os.Process.myPid()).put("admin", false).put("mdns", Cfg.mdnsHost())
+                .put("port", Cfg.PORT).put("studio", false).put("hotspot", "").put("platform", "android")
+                .put("screen", Screen.running).put("input", Input.available), cors = true)
+            "/", "/index.html" -> return Http.bytes(r, 200, page(), "text/html; charset=utf-8")
+            "/favicon.ico" -> return Http.bytes(r, 204, ByteArray(0), "image/x-icon")
+            "/manifest.json", "/sw.js", "/icon.svg", "/finder.html", "/api/qr" -> return Http.err(r, 404, "not found")
+            "/api/server-info" -> return Http.json(r, JSONObject().put("title", Cfg.name).put("host", Cfg.name)
+                .put("ip", Util.ip()).put("port", Cfg.PORT).put("url", "http://${Util.ip()}:${Cfg.PORT}")
+                .put("mdns", Cfg.mdnsHost()), cors = true)
+        }
+        if (!authorized(r)) return Http.json(r, JSONObject().put("error", "auth_required").put("auth_required", true), 401)
+
+        when {
+            p == "/api/info" -> {
+                val ips = org.json.JSONArray()
+                for (ip in Util.ips()) ips.put(ip)
+                if (ips.length() == 0) ips.put("127.0.0.1")
+                Http.json(r, JSONObject().put("ips", ips).put("ssid", Util.ssid(ctx)).put("port", Cfg.PORT)
+                    .put("local", r.isLocal).put("host", Cfg.name)
+                    .put("folder", if (r.isLocal) Store.folder.absolutePath else JSONObject.NULL)
+                    .put("mdns", Cfg.mdnsHost()).put("admin", false).put("kinds", JSONObject())
+                    .put("ver", Cfg.VERSION).put("peer_ip", if (r.isLocal) "" else Util.ip()))
+            }
+            p == "/api/state" -> state(r)
+            p == "/api/preview" -> preview(r)
+            p == "/api/clipboard" -> Http.json(r, JSONObject().put("os_text", getClipboard()).put("history", Store.clipsJson()))
+            p == "/api/remote/ws" -> remoteWs(r)
+            p == "/api/remote/screen-ws" -> screenWs(r)
+            p == "/api/remote/stream" -> mjpeg(r)
+            p == "/api/remote/screen" -> {
+                if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
+                val f = Screen.current() ?: Screen.next(-1, 1500) ?: return Http.err(r, 503, "no screen")
+                Http.bytes(r, 200, Screen.jpeg(f.bmp, r.q("q", "55").toIntOrNull() ?: 55), "image/jpeg")
+            }
+            p == "/api/settings" -> Http.json(r, JSONObject().put("settings", Store.publicSettings()
+                .put("access_password", if (r.isLocal) Cfg.password else ""))
+                .put("stats", JSONObject().put("devices", Store.devicesJson().length()).put("files", Store.filesJson("", true).length()).put("messages", 0)))
+            p == "/api/admin/status" -> Http.json(r, JSONObject().put("ver", Cfg.VERSION).put("admin", false)
+                .put("mdns", Cfg.mdnsHost()).put("port", Cfg.PORT).put("studio", false).put("background", true)
+                .put("autostart", if (Cfg.autostart) "user" else "off"))
+            p == "/api/admin/hotspot" -> Http.json(r, JSONObject().put("state", "").put("supported", false))
+            p == "/api/guest/list" -> Http.json(r, JSONObject().put("sessions", org.json.JSONArray()))
+            p == "/api/guest/files" -> Http.json(r, JSONObject().put("files", org.json.JSONArray()).put("open", false))
+            p.startsWith("/files/") -> serveFile(r, p.substring(7))
+            else -> Http.err(r, 404, "not found")
+        }
+    }
+
+    private fun state(r: Req) {
+        val local = r.isLocal
+        val c = cid(r)
+        val viewer = if (local) Store.HOST_CID else c
+        if (!local && c.isNotEmpty()) {
+            val d = Store.touchDevice(c, r.ip, r.q("dname"), r.q("dtype"))
+            val sg = r.q("sgen", "1").toIntOrNull() ?: 1
+            if (sg < d.sessionGen) return Http.json(r, JSONObject().put("kicked", true).put("session_gen", d.sessionGen))
+        }
+        val ep = r.q("ep", "-1").toIntOrNull() ?: -1
+        val last = r.q("msg", "0").toIntOrNull() ?: 0
+        val reset = ep != Store.epoch
+        val devs = Store.devicesJson()
+        val dsig = Util.md5(devs.toString()).take(12)
+        val files = Store.filesJson(viewer, local)
+        val fsig = Util.md5(files.toString()).take(12)
+        Http.json(r, JSONObject()
+            .put("epoch", Store.epoch).put("reset", reset)
+            .put("msgs", Store.msgsJson(viewer, local, if (reset) 0 else last))
+            .put("ssid", Util.ssid(ctx))
+            .put("dsig", dsig).put("devices", if (dsig != r.q("dsig")) devs else JSONObject.NULL)
+            .put("fsig", fsig).put("files", if (fsig != r.q("fsig")) files else JSONObject.NULL)
+            .put("settings", Store.publicSettings()))
+    }
+
+    private fun preview(r: Req) {
+        val f = Store.safeFile(r.q("name"))
+        if (f == null || !f.isFile || !Store.canSee(f.name, cid(r), r.isLocal) || !Store.canTextPreview(f)) {
+            return Http.err(r, 404, "not found")
+        }
+        val raw = FileInputStream(f).use { s ->
+            val b = ByteArray(65536)
+            var n = 0
+            while (n < b.size) {
+                val k = s.read(b, n, b.size - n)
+                if (k < 0) break
+                n += k
+            }
+            b.copyOf(n)
+        }
+        var text = String(raw, Charsets.UTF_8)
+        if (f.length() > 65536) text += "\n\n... (64KB)"
+        Http.json(r, JSONObject().put("name", f.name).put("text", text))
+    }
+
+    private fun serveFile(r: Req, name: String) {
+        val f = Store.safeFile(name)
+        if (f == null || !f.isFile || !Store.canSee(f.name, cid(r), r.isLocal)) return Http.err(r, 404, "not found")
+        val size = f.length()
+        var start = 0L
+        var end = size - 1
+        var code = 200
+        val range = r.h("range")
+        if (range.startsWith("bytes=") && size > 0) {
+            val spec = range.substring(6).split(",")[0].trim()
+            val a = spec.substringBefore('-')
+            val b = spec.substringAfter('-', "")
+            if (a.isEmpty()) {
+                val n = b.toLongOrNull() ?: 0
+                start = (size - n).coerceAtLeast(0)
+            } else {
+                start = a.toLongOrNull() ?: 0
+                if (b.isNotEmpty()) end = (b.toLongOrNull() ?: end).coerceAtMost(size - 1)
+            }
+            if (start > end || start >= size) {
+                Http.head(r, 416, null, 0, mapOf("Content-Range" to "bytes */$size"))
+                return
+            }
+            code = 206
+        }
+        val len = if (size == 0L) 0L else end - start + 1
+        val extra = LinkedHashMap<String, String>()
+        extra["Accept-Ranges"] = "bytes"
+        if (code == 206) extra["Content-Range"] = "bytes $start-$end/$size"
+        val enc = URLEncoder.encode(f.name, "UTF-8").replace("+", "%20")
+        val disp = if (r.query.containsKey("dl") || r.query.containsKey("download")) "attachment" else "inline"
+        extra["Content-Disposition"] = "$disp; filename*=UTF-8''$enc"
+        Http.head(r, code, Store.mime(f.name), len, extra)
+        if (r.method == "HEAD") return
+        if (start == 0L) Store.countDownload(f.name)
+        FileInputStream(f).use { s ->
+            var skip = start
+            while (skip > 0) {
+                val k = s.skip(skip)
+                if (k <= 0) break
+                skip -= k
+            }
+            val buf = ByteArray(256 * 1024)
+            var left = len
+            while (left > 0) {
+                val k = s.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                if (k < 0) break
+                r.out.write(buf, 0, k)
+                left -= k
+            }
+        }
+        r.out.flush()
+    }
+
+    // ================================================================== POST / DELETE
+    private fun post(r: Req) {
+        val p = r.path
+        if (p == "/api/auth/login") {
+            if (r.h("x-jisr") != "1") return Http.err(r, 403, "forbidden")
+            val pw = r.json().optString("password", "")
+            val real = Cfg.password
+            return if (real.isEmpty() || pw == real) Http.json(r, JSONObject().put("ok", true).put("token", Cfg.authToken()))
+            else Http.json(r, JSONObject().put("ok", false).put("error", "wrong_password"), 401)
+        }
+        if (r.h("x-jisr") != "1") return Http.err(r, 403, "forbidden")
+        if (!authorized(r)) return Http.json(r, JSONObject().put("error", "auth_required").put("auth_required", true), 401)
+        val me = if (r.isLocal) Store.HOST_CID else cid(r)
+        when (p) {
+            "/api/upload" -> upload(r, me)
+            "/api/message" -> {
+                val d = r.json()
+                val text = d.optString("text", "").take(20000)
+                if (text.isBlank()) return Http.err(r, 400, "empty")
+                val reply = if (d.has("reply_to_id") && !d.isNull("reply_to_id")) d.optInt("reply_to_id") else null
+                var file = if (d.has("file_name") && !d.isNull("file_name")) Store.cleanName(d.optString("file_name")) else ""
+                if (file.isNotEmpty() && Store.safeFile(file)?.isFile != true) file = ""
+                val m = Store.addMsg(me, d.optString("recipient_cid", "all").take(48), text, reply, file)
+                Http.json(r, JSONObject().put("ok", true).put("message", m).put("msg", m))
+            }
+            "/api/clipboard" -> {
+                val d = r.json()
+                val t = d.optString("text", "").take(100000)
+                if (t.isEmpty()) return Http.err(r, 400, "empty")
+                setClipboard(t)
+                Store.addClip(me, t)
+                if (d.optBoolean("paste_now", false) && Store.canRemote(me, r.isLocal)) {
+                    // paste by typing: works in every text field, even without a clipboard menu
+                    Input.handle(JSONObject().put("action", "text").put("text", t.take(500)))
+                }
+                Http.json(r, JSONObject().put("ok", true))
+            }
+            "/api/remote/input" -> {
+                if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
+                Input.handle(r.json())
+                Http.json(r, JSONObject().put("ok", true))
+            }
+            "/api/devices/rename" -> {
+                val d = r.json()
+                val target = d.optString("cid", "").take(48)
+                val name = d.optString("name", "").trim().take(36)
+                if (target.isEmpty() || name.isEmpty()) return Http.err(r, 400, "invalid")
+                if (!r.isLocal && target != me) return Http.err(r, 403, "forbidden")
+                if (!Store.rename(target, name, d.optString("color", ""), d.optString("icon", "").take(8))) return Http.err(r, 404, "not found")
+                Http.json(r, JSONObject().put("ok", true))
+            }
+            "/api/devices/remote" -> {
+                if (!r.isLocal) return Http.err(r, 403, "host only")
+                val d = r.json()
+                Store.setRemote(d.optString("cid"), d.optBoolean("allow", true))
+                Http.json(r, JSONObject().put("ok", true))
+            }
+            "/api/devices/kick" -> {
+                if (!r.isLocal) return Http.err(r, 403, "host only")
+                Store.kick(r.json().optString("cid"))
+                Http.json(r, JSONObject().put("ok", true))
+            }
+            else -> {
+                // admin / hotspot / guest links / settings of the Windows version: nothing to do here
+                try {
+                    if (r.contentLength in 1..(1 shl 20)) r.body()
+                } catch (_: Exception) {
+                }
+                Http.json(r, JSONObject().put("ok", true))
+            }
+        }
+    }
+
+    private fun upload(r: Req, me: String) {
+        val lenHeader = r.h("content-length").trim()
+        val total = lenHeader.toLongOrNull() ?: return Http.err(r, 411, "length required")
+        val name = Store.cleanName(r.q("name", "file"))
+        var rec = r.q("recipient", "host").take(48).ifEmpty { "host" }
+        if (rec.startsWith("g:")) rec = "host"
+        val tmp = File(Store.folder, ".%06x.part".format(Random.nextInt(0, 0xFFFFFF)))
+        var ok = false
+        var fin: File? = null
+        try {
+            FileOutputStream(tmp).use { o ->
+                val buf = ByteArray(256 * 1024)
+                var left = total
+                while (left > 0) {
+                    val k = r.ins.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                    if (k < 0) throw java.io.EOFException("upload aborted")
+                    o.write(buf, 0, k)
+                    left -= k
+                }
+            }
+            val f = Store.uniqueFile(name)
+            if (!tmp.renameTo(f)) throw java.io.IOException("rename failed")
+            Store.setMeta(f.name, me, rec)
+            fin = f
+            ok = true
+        } finally {
+            if (!ok) tmp.delete()
+        }
+        Http.json(r, JSONObject().put("ok", true).put("name", fin!!.name))
+    }
+
+    private fun delete(r: Req) {
+        if (r.h("x-jisr") != "1") return Http.err(r, 403, "forbidden")
+        if (!authorized(r)) return Http.json(r, JSONObject().put("error", "auth_required").put("auth_required", true), 401)
+        val me = if (r.isLocal) Store.HOST_CID else cid(r)
+        when (r.path) {
+            "/api/files" -> {
+                val f = Store.safeFile(r.q("name"))
+                if (f == null || !f.isFile) return Http.err(r, 404, "not found")
+                if (!Store.canSee(f.name, me, r.isLocal)) return Http.err(r, 404, "not found")
+                Http.json(r, JSONObject().put("ok", f.delete()))
+            }
+            "/api/message" -> {
+                val ok = Store.deleteMsg(r.q("id").toIntOrNull() ?: -1, me, r.isLocal)
+                Http.json(r, JSONObject().put("ok", ok), if (ok) 200 else 403)
+            }
+            else -> Http.err(r, 404, "not found")
+        }
+    }
+
+    // ================================================================== clipboard
+    private fun getClipboard(): String {
+        var out = ""
+        val l = CountDownLatch(1)
+        main.post {
+            try {
+                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                out = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString() ?: ""
+            } catch (_: Exception) {
+            }
+            l.countDown()
+        }
+        l.await(1500, TimeUnit.MILLISECONDS)
+        return out
+    }
+
+    private fun setClipboard(t: String) {
+        main.post {
+            try {
+                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("LocalDrop", t))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // ================================================================== remote control
+    /**
+     * Text messages:  'm <dx> <dy>' relative motion | 'p <t>' ping -> 'P <t>' | '{...}' input JSON
+     */
+    private fun remoteWs(r: Req) {
+        if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
+        if (!Ws.accept(r)) return
+        val wl = Any()
+        while (true) {
+            val f = Ws.read(r.ins) ?: break
+            when (f.op) {
+                0x8 -> break
+                0x9 -> synchronized(wl) { Ws.send(r.out, f.data, 0xA) }
+                0x1 -> {
+                    val t = f.text
+                    when {
+                        t.startsWith("m ") -> {
+                            val a = t.split(" ")
+                            if (a.size >= 3) Input.moveRel(a[1].toDoubleOrNull() ?: 0.0, a[2].toDoubleOrNull() ?: 0.0)
+                        }
+                        t.startsWith("p") -> synchronized(wl) { Ws.send(r.out, ("P" + t.substring(1).take(64)).toByteArray(), 1) }
+                        t.startsWith("{") -> try {
+                            Input.handle(JSONObject(t))
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private class ScrState(var credits: Int = 2, var force: Boolean = true) {
+        @Volatile var alive = true
+        @Volatile var feed = false
+    }
+
+    /**
+     * Remote screen over WebSocket, same binary format as the Windows server:
+     *   u8 type=1, u16 w, u16 h, u16 rect_count, u8 flags, then per rect
+     *   u16 x, u16 y, u16 w, u16 h, u32 jpeg_len (little-endian), then the JPEGs.
+     * Here every frame is one full-screen rect. Phone -> server: 'a' drawn, 'k' full frame,
+     * 'p <t>' ping, 'w <px>' width, 'c0'/'c1' cursor feed. Server -> phone: 'C x y shape'.
+     */
+    private fun screenWs(r: Req) {
+        fun qi(k: String, d: Int, lo: Int, hi: Int) = (r.q(k).toIntOrNull() ?: d).coerceIn(lo, hi)
+        val maxW = qi("w", 1280, 320, 3840)
+        val qLo = qi("q", 60, 20, 90)
+        val fps = qi("fps", 30, 5, 60)
+        val qHi = maxOf(qLo, 82)
+        val clientCur = r.q("cur") == "client"
+        if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
+        if (!Ws.accept(r)) return
+        val wl = Any()
+        fun send(b: ByteArray, op: Int) = synchronized(wl) { Ws.send(r.out, b, op) }
+        if (!Screen.running) {
+            send("NOSCREEN".toByteArray(), 1)
+            return
+        }
+        Screen.requestWidth(maxW)
+        val lock = ReentrantLock()
+        val cond = lock.newCondition()
+        val st = ScrState()
+        st.feed = clientCur
+
+        thread(isDaemon = true, name = "scr-reader") {
+            try {
+                while (st.alive) {
+                    val f = Ws.read(r.ins) ?: break
+                    if (f.op == 0x8) break
+                    if (f.op == 0x9) {
+                        send(f.data, 0xA)
+                        continue
+                    }
+                    if (f.op != 0x1) continue
+                    val t = f.text
+                    when {
+                        t == "a" -> lock.withLock { st.credits = minOf(2, st.credits + 1); cond.signalAll() }
+                        t == "k" -> lock.withLock { st.force = true; cond.signalAll() }
+                        t.startsWith("p") -> send(("P" + t.substring(1).take(64)).toByteArray(), 1)
+                        t.startsWith("w ") -> {
+                            val w = t.substring(2).trim().toIntOrNull()
+                            if (w != null) {
+                                Screen.requestWidth(w)
+                                lock.withLock { st.force = true; cond.signalAll() }
+                            }
+                        }
+                        t == "c0" -> st.feed = false
+                        t == "c1" -> st.feed = true
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                st.alive = false
+                lock.withLock { cond.signalAll() }
+            }
+        }
+
+        if (clientCur) {
+            thread(isDaemon = true, name = "scr-cursor") {
+                var last = -1
+                try {
+                    while (st.alive) {
+                        val v = Input.curVer
+                        if (st.feed && v != last) {
+                            last = v
+                            send("C ${(Input.cx * 10000).toInt()} ${(Input.cy * 10000).toInt()} 1".toByteArray(), 1)
+                        }
+                        Thread.sleep(15)
+                    }
+                } catch (_: Exception) {
+                    st.alive = false
+                }
+            }
+        }
+
+        var lastSeq = -1
+        var refined = true
+        var lastChange = System.currentTimeMillis()
+        var lastSent = 0L
+        val interval = 1000L / fps
+        try {
+            while (st.alive) {
+                var force = false
+                lock.withLock {
+                    while (st.alive && st.credits <= 0) cond.await(500, TimeUnit.MILLISECONDS)
+                    force = st.force
+                    st.force = false
+                }
+                if (!st.alive) break
+                if (!Screen.running) {
+                    send("NOSCREEN".toByteArray(), 1)
+                    break
+                }
+                var q = qLo
+                var flags = 0
+                var frame: Screen.Frame? = if (force) Screen.current() ?: Screen.next(-1, 1000) else Screen.next(lastSeq, 300)
+                val now = System.currentTimeMillis()
+                if (frame != null && (force || frame.seq != lastSeq)) {
+                    lastChange = now
+                    refined = qLo >= qHi
+                } else if (!refined && now - lastChange > 350) {
+                    // the screen settled: one sharp frame
+                    frame = Screen.current()
+                    q = qHi
+                    flags = 2
+                    refined = true
+                } else {
+                    frame = null
+                }
+                if (frame == null) continue
+                val gap = interval - (System.currentTimeMillis() - lastSent)
+                if (gap > 0) Thread.sleep(gap)
+                val b = frame.bmp
+                val jpg = Screen.jpeg(b, q)
+                val head = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+                head.put(1.toByte()).putShort(b.width.toShort()).putShort(b.height.toShort()).putShort(1.toShort()).put(flags.toByte())
+                head.putShort(0.toShort()).putShort(0.toShort()).putShort(b.width.toShort()).putShort(b.height.toShort()).putInt(jpg.size)
+                val msg = ByteArray(20 + jpg.size)
+                System.arraycopy(head.array(), 0, msg, 0, 20)
+                System.arraycopy(jpg, 0, msg, 20, jpg.size)
+                send(msg, 2)
+                lastSent = System.currentTimeMillis()
+                lastSeq = frame.seq
+                lock.withLock { st.credits-- }
+            }
+        } catch (_: Exception) {
+        } finally {
+            st.alive = false
+        }
+    }
+
+    /** Old fallback: endless MJPEG (multipart) stream. */
+    private fun mjpeg(r: Req) {
+        if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
+        if (!Screen.running) return Http.err(r, 503, "no screen")
+        val q = (r.q("q").toIntOrNull() ?: 55).coerceIn(20, 90)
+        val fps = (r.q("fps").toIntOrNull() ?: 15).coerceIn(2, 30)
+        r.q("w").toIntOrNull()?.let { Screen.requestWidth(it) }
+        Http.head(r, 200, "multipart/x-mixed-replace; boundary=frame", -1)
+        r.sock.soTimeout = 0
+        var last = -1
+        var lastSent = 0L
+        try {
+            while (Screen.running) {
+                val f = Screen.next(last, 2000) ?: Screen.current() ?: continue
+                val gap = 1000L / fps - (System.currentTimeMillis() - lastSent)
+                if (gap > 0) Thread.sleep(gap)
+                val jpg = Screen.jpeg(f.bmp, q)
+                r.out.write("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpg.size}\r\n\r\n".toByteArray())
+                r.out.write(jpg)
+                r.out.write("\r\n".toByteArray())
+                r.out.flush()
+                last = f.seq
+                lastSent = System.currentTimeMillis()
+            }
+        } catch (_: Exception) {
+        }
+    }
+}

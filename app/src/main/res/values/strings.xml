@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LocalDrop TV</string>
+    <string name="acc_label">LocalDrop TV - التحكم عن بعد</string>
+    <string name="acc_desc">يسمح للهواتف الأخرى في نفس الشبكة بالضغط والسحب والكتابة على هذا الجهاز عبر LocalDrop.</string>
+
+    <string name="title">LocalDrop TV</string>
+    <string name="subtitle">سيرفر نقل الشاشة والتحكم ونقل الملفات - افتح الرابط من أي هاتف في نفس الشبكة</string>
+    <string name="device_name">اسم الجهاز في الشبكة</string>
+    <string name="password">كلمة مرور (اختياري، اتركها فارغة بدون كلمة مرور)</string>
+    <string name="save">حفظ</string>
+    <string name="saved">تم الحفظ، أعد تشغيل السيرفر ليظهر الاسم الجديد في البحث</string>
+    <string name="btn_start">تشغيل السيرفر ونقل الشاشة</string>
+    <string name="btn_stop">إيقاف السيرفر</string>
+    <string name="btn_access">تفعيل التحكم (خدمة الوصول)</string>
+    <string name="btn_storage">السماح بالوصول للملفات</string>
+    <string name="btn_open">فتح الواجهة على هذا الجهاز</string>
+    <string name="autostart">تشغيل تلقائي عند إقلاع الجهاز</string>
+
+    <string name="st_server_on">السيرفر: يعمل</string>
+    <string name="st_server_off">السيرفر: متوقف</string>
+    <string name="st_screen_on">نقل الشاشة: يعمل</string>
+    <string name="st_screen_off">نقل الشاشة: متوقف (اضغط تشغيل ووافق على تسجيل الشاشة)</string>
+    <string name="st_input_on">التحكم باللمس: مفعل</string>
+    <string name="st_input_off">التحكم باللمس: غير مفعل - فعّل خدمة الوصول LocalDrop TV</string>
+    <string name="st_open_from">افتح من أي هاتف في نفس الشبكة:</string>
+    <string name="st_folder">مجلد الملفات:</string>
+    <string name="notif_title">LocalDrop TV يعمل</string>
+    <string name="notif_channel">سيرفر LocalDrop</string>
+</resources>
