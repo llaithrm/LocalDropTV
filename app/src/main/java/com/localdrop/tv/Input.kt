@@ -2,6 +2,7 @@ package com.localdrop.tv
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
+import android.os.Build
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONArray
@@ -11,14 +12,15 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /**
- * Turns LocalDrop's remote-input messages (written for a Windows mouse/keyboard)
+ * Turns remote-input messages (the LocalDrop protocol, also used by the web page)
  * into Android gestures:
- *   move / move_abs  -> a virtual cursor (drawn by the viewer page)
+ *   move / move_abs  -> a virtual cursor (drawn by the viewer)
  *   click            -> tap (right = long press, middle = Back)
- *   down / up        -> press, drag, release
+ *   down / up        -> press, drag (live), release
  *   scroll           -> swipe (Ctrl + wheel = pinch zoom)
- *   touch            -> real multi-finger touches, replayed when the fingers lift
- *   text / key       -> typing into the focused field, Back / Home / Recents
+ *   touch            -> real fingers: one finger follows live, several are replayed on lift
+ *   text / key       -> typing into the focused field, DeX-style shortcuts
+ *   global           -> back, home, recents, notifications, quick settings, power, lock, screenshot, split
  */
 object Input {
     @Volatile var cx = 0.5f
@@ -26,6 +28,8 @@ object Input {
     @Volatile var cy = 0.5f
         private set
     @Volatile var curVer = 1
+        private set
+    @Volatile var received = 0
         private set
 
     private var appCtx: Context? = null
@@ -47,15 +51,18 @@ object Input {
     private fun now(): Long = SystemClock.uptimeMillis()
 
     fun handle(d: JSONObject) {
+        received++
         exec.execute {
             try {
                 dispatch(d)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                InputService.lastError = e.toString()
             }
         }
     }
 
     fun moveRel(dx: Double, dy: Double) {
+        received++
         exec.execute { doMove(dx, dy) }
     }
 
@@ -66,8 +73,11 @@ object Input {
             cx = nx
             cy = ny
             curVer++
+            if (dragging) {
+                val p = cursorPx()
+                if (dragLive) svc()?.liveAdd(p) else dragPts.add(p)
+            }
         }
-        if (dragPts != null) dragPts!!.add(cursorPx())
     }
 
     private fun doMove(dx: Double, dy: Double) {
@@ -82,7 +92,9 @@ object Input {
     }
 
     // ---------------------------------------------------------------- mouse buttons
-    private var dragPts: ArrayList<FloatArray>? = null
+    private var dragging = false
+    private var dragLive = false
+    private val dragPts = ArrayList<FloatArray>()
     private var dragT0 = 0L
 
     private fun tap(p: FloatArray, durMs: Long = 50) {
@@ -96,7 +108,7 @@ object Input {
             "right" -> s.gesture(listOf(InputService.Stroke(listOf(p), 0, 650)))
             "middle" -> s.global(AccessibilityService.GLOBAL_ACTION_BACK)
             else -> if (double) {
-                s.gesture(listOf(InputService.Stroke(listOf(p), 0, 40), InputService.Stroke(listOf(p), 130, 40)))
+                s.gesture(listOf(InputService.Stroke(listOf(p), 0, 40), InputService.Stroke(listOf(p), 120, 40)))
             } else {
                 tap(p)
             }
@@ -104,13 +116,26 @@ object Input {
     }
 
     private fun down() {
-        dragPts = arrayListOf(cursorPx())
+        val s = svc() ?: return
+        dragging = true
         dragT0 = now()
+        dragPts.clear()
+        val p = cursorPx()
+        dragLive = s.liveUsable()
+        if (dragLive) s.liveBegin(p) else dragPts.add(p)
     }
 
     private fun up() {
-        val pts = dragPts ?: return
-        dragPts = null
+        if (!dragging) return
+        dragging = false
+        val s = svc() ?: return
+        if (dragLive) {
+            s.liveEnd(cursorPx())
+            return
+        }
+        val pts = ArrayList(dragPts)
+        dragPts.clear()
+        if (pts.isEmpty()) return
         val held = now() - dragT0
         val first = pts[0]
         val last = pts[pts.size - 1]
@@ -119,7 +144,7 @@ object Input {
             tap(first, if (held > 450) held.coerceAtMost(3000) else 50)
             return
         }
-        svc()?.gesture(listOf(InputService.Stroke(thin(pts, 80), 0, held.coerceIn(120, 10_000))))
+        s.gesture(listOf(InputService.Stroke(thin(pts, 80), 0, held.coerceIn(120, 10_000))))
     }
 
     private fun thin(pts: List<FloatArray>, max: Int): List<FloatArray> {
@@ -143,12 +168,18 @@ object Input {
             scrollY += dy
             scrollX += dx
         }
-        if (scrollJob == null) scrollJob = exec.schedule({ flushScroll() }, 110, TimeUnit.MILLISECONDS)
+        if (scrollJob == null) scrollJob = exec.schedule({ flushScroll() }, 90, TimeUnit.MILLISECONDS)
     }
 
     private fun flushScroll() {
         scrollJob = null
-        val s = svc() ?: run { scrollY = 0.0; scrollX = 0.0; zoomAcc = 0.0; return }
+        val s = svc()
+        if (s == null) {
+            scrollY = 0.0
+            scrollX = 0.0
+            zoomAcc = 0.0
+            return
+        }
         val sz = size()
         val w = sz[0].toFloat()
         val h = sz[1].toFloat()
@@ -165,7 +196,7 @@ object Input {
             ))
             return
         }
-        // Windows wheel: +120 = one notch up = content moves down = finger moves down
+        // wheel: +120 = one notch up = content moves down = finger moves down
         val ddy = (scrollY / 120.0 * 0.12 * h).toFloat().coerceIn(-0.7f * h, 0.7f * h)
         val ddx = (-scrollX / 120.0 * 0.12 * w).toFloat().coerceIn(-0.7f * w, 0.7f * w)
         scrollY = 0.0
@@ -173,12 +204,11 @@ object Input {
         if (Math.abs(ddy) < 2 && Math.abs(ddx) < 2) return
         var x0 = p[0]
         var y0 = p[1]
-        // keep the whole swipe on the screen
         if (y0 + ddy > h - 2) y0 = h - 2 - ddy
         if (y0 + ddy < 1) y0 = 1 - ddy
         if (x0 + ddx > w - 2) x0 = w - 2 - ddx
         if (x0 + ddx < 1) x0 = 1 - ddx
-        s.gesture(listOf(InputService.Stroke(listOf(floatArrayOf(x0, y0), floatArrayOf(x0 + ddx, y0 + ddy)), 0, 320)))
+        s.gesture(listOf(InputService.Stroke(listOf(floatArrayOf(x0, y0), floatArrayOf(x0 + ddx, y0 + ddy)), 0, 260)))
     }
 
     // ---------------------------------------------------------------- real touch
@@ -192,8 +222,11 @@ object Input {
     private var touchT0 = 0L
     private var touchLast = 0L
     private var touchJob: ScheduledFuture<*>? = null
+    private var liveId: String? = null     // the finger followed live (single-finger gesture)
+    private var multi = false              // a second finger joined: replay everything on lift
 
     private fun touch(pts: JSONArray) {
+        val s = svc() ?: return
         val sz = size()
         val t = now()
         for (i in 0 until minOf(pts.length(), 10)) {
@@ -203,20 +236,43 @@ object Input {
             val x = p.optDouble("x", Double.NaN)
             val y = p.optDouble("y", Double.NaN)
             if (!x.isFinite() || !y.isFinite()) continue
+            val px = floatArrayOf((x.coerceIn(0.0, 1.0) * (sz[0] - 1)).toFloat(), (y.coerceIn(0.0, 1.0) * (sz[1] - 1)).toFloat())
             var f = fingers[id]
             if (f == null || f.up) {
                 if (st == "u") continue
-                if (fingers.isEmpty()) touchT0 = t
+                if (fingers.isEmpty() || fingers.values.all { it.up }) {
+                    fingers.clear()
+                    touchT0 = t
+                    multi = false
+                    liveId = null
+                    if (s.liveUsable()) {
+                        liveId = id
+                        s.liveBegin(px)
+                    }
+                } else if (!multi) {
+                    multi = true
+                    // the live finger cannot be joined by another one: end it, replay all on lift
+                    if (liveId != null) {
+                        val lf = fingers[liveId!!]
+                        s.liveEnd(lf?.pts?.lastOrNull())
+                    }
+                }
                 f = Finger()
                 fingers[id] = f
+            } else if (!multi && id == liveId) {
+                s.liveAdd(px)
             }
-            f.pts.add(floatArrayOf((x.coerceIn(0.0, 1.0) * (sz[0] - 1)).toFloat(), (y.coerceIn(0.0, 1.0) * (sz[1] - 1)).toFloat()))
+            f.pts.add(px)
             f.ts.add(t)
-            if (st == "u") f.up = true
+            if (st == "u") {
+                f.up = true
+                if (!multi && id == liveId) s.liveEnd(px)
+            }
         }
+        setCursor(cx, cy)
         touchLast = t
         if (fingers.isNotEmpty() && fingers.values.all { it.up }) {
-            flushTouch()
+            finishTouch()
         } else if (touchJob == null && fingers.isNotEmpty()) {
             touchJob = exec.schedule({ touchWatchdog() }, 1500, TimeUnit.MILLISECONDS)
         }
@@ -227,37 +283,65 @@ object Input {
         touchJob = null
         if (fingers.isEmpty()) return
         if (now() - touchLast >= 1400) {
-            flushTouch()
+            for (f in fingers.values) f.up = true
+            if (!multi && liveId != null) svc()?.liveEnd(null)
+            finishTouch()
         } else {
             touchJob = exec.schedule({ touchWatchdog() }, 1500, TimeUnit.MILLISECONDS)
         }
     }
 
-    private fun flushTouch() {
+    private fun finishTouch() {
         touchJob?.cancel(false)
         touchJob = null
+        val wasLive = liveId != null && !multi
         val list = ArrayList<InputService.Stroke>()
-        for (f in fingers.values) {
-            if (f.pts.isEmpty()) continue
-            val start = f.ts[0] - touchT0
-            var dur = f.ts[f.ts.size - 1] - f.ts[0]
-            val first = f.pts[0]
-            val last = f.pts[f.pts.size - 1]
-            val moved = Math.hypot((last[0] - first[0]).toDouble(), (last[1] - first[1]).toDouble())
-            if (moved < 10) {
-                if (dur < 60) dur = 60
-                list.add(InputService.Stroke(listOf(first), start, dur))
-            } else {
-                list.add(InputService.Stroke(thin(f.pts, 80), start, dur.coerceAtLeast(60)))
+        if (!wasLive) {
+            for (f in fingers.values) {
+                if (f.pts.isEmpty()) continue
+                val start = f.ts[0] - touchT0
+                var dur = f.ts[f.ts.size - 1] - f.ts[0]
+                val first = f.pts[0]
+                val last = f.pts[f.pts.size - 1]
+                val moved = Math.hypot((last[0] - first[0]).toDouble(), (last[1] - first[1]).toDouble())
+                if (moved < 10) {
+                    if (dur < 60) dur = 60
+                    list.add(InputService.Stroke(listOf(first), start, dur))
+                } else {
+                    list.add(InputService.Stroke(thin(f.pts, 80), start, dur.coerceAtLeast(60)))
+                }
             }
         }
+        val lastPt = fingers.values.firstOrNull()?.pts?.lastOrNull()
         fingers.clear()
-        if (list.isNotEmpty()) {
-            val l = list[0].pts.last()
+        liveId = null
+        multi = false
+        if (lastPt != null) {
             val sz = size()
-            setCursor(l[0] / sz[0], l[1] / sz[1])
-            svc()?.gesture(list)
+            cx = (lastPt[0] / sz[0]).coerceIn(0f, 1f)
+            cy = (lastPt[1] / sz[1]).coerceIn(0f, 1f)
+            curVer++
         }
+        if (list.isNotEmpty()) svc()?.gesture(list)
+    }
+
+    // ---------------------------------------------------------------- global actions
+    fun globalByName(what: String): Boolean {
+        val s = svc() ?: return false
+        val a = when (what) {
+            "back" -> AccessibilityService.GLOBAL_ACTION_BACK
+            "home" -> AccessibilityService.GLOBAL_ACTION_HOME
+            "recents" -> AccessibilityService.GLOBAL_ACTION_RECENTS
+            "notifications" -> AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
+            "quick" -> AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS
+            "power" -> AccessibilityService.GLOBAL_ACTION_POWER_DIALOG
+            "split" -> AccessibilityService.GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN
+            "lock" -> if (Build.VERSION.SDK_INT >= 28) AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN else return false
+            "screenshot" -> if (Build.VERSION.SDK_INT >= 28) AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT else return false
+            else -> return false
+        }
+        s.global(a)
+        return true
     }
 
     // ---------------------------------------------------------------- keys
@@ -280,16 +364,19 @@ object Input {
                 ctrl && k == "x" -> s.nodeAction(AccessibilityNodeInfo.ACTION_CUT)
                 ctrl && k == "v" -> s.nodeAction(AccessibilityNodeInfo.ACTION_PASTE)
                 ctrl && k == "a" -> s.selectAll()
-                alt && k == "tab" -> s.global(AccessibilityService.GLOBAL_ACTION_RECENTS)
-                alt && (k == "f4" || k == "left") -> s.global(AccessibilityService.GLOBAL_ACTION_BACK)
-                win && k == "d" -> s.global(AccessibilityService.GLOBAL_ACTION_HOME)
-                win && (k == "a" || k == "n") -> s.global(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
-                win && k == "tab" -> s.global(AccessibilityService.GLOBAL_ACTION_RECENTS)
+                alt && k == "tab" -> globalByName("recents")
+                alt && (k == "f4" || k == "left") -> globalByName("back")
+                win && k == "d" -> globalByName("home")
+                win && (k == "a" || k == "n") -> globalByName("notifications")
+                win && k == "l" -> globalByName("lock")
+                win && k == "tab" -> globalByName("recents")
+                win && k == "s" -> globalByName("screenshot")
+                k == "printscreen" || k == "prtsc" -> globalByName("screenshot")
                 k == "backspace" || k == "back_space" -> s.backspace(false)
                 k == "delete" || k == "del" -> s.backspace(true)
                 k == "enter" || k == "return" -> s.enter()
-                k == "escape" || k == "esc" || k == "browserback" || k == "back" -> s.global(AccessibilityService.GLOBAL_ACTION_BACK)
-                k == "lwin" || k == "rwin" || k == "win" || k == "meta" || k == "super" || k == "os" -> s.global(AccessibilityService.GLOBAL_ACTION_HOME)
+                k == "escape" || k == "esc" || k == "browserback" || k == "back" -> globalByName("back")
+                k == "lwin" || k == "rwin" || k == "win" || k == "meta" || k == "super" || k == "os" -> globalByName("home")
                 k == "home" -> s.moveCaret(-1, true)
                 k == "end" -> s.moveCaret(1, true)
                 k == "left" || k == "arrowleft" -> s.moveCaret(-1)
@@ -311,7 +398,10 @@ object Input {
         when (d.optString("action")) {
             "move" -> doMove(d.optDouble("dx", 0.0), d.optDouble("dy", 0.0))
             "move_abs" -> setCursor(d.optDouble("nx", 0.5).toFloat(), d.optDouble("ny", 0.5).toFloat())
-            "click" -> click(d.optString("button", "left"), d.optBoolean("double", false))
+            "click" -> {
+                if (d.has("nx") && d.has("ny")) setCursor(d.optDouble("nx").toFloat(), d.optDouble("ny").toFloat())
+                click(d.optString("button", "left"), d.optBoolean("double", false))
+            }
             "down" -> if (d.optString("button", "left") == "left") down()
             "up" -> if (d.optString("button", "left") == "left") up()
             "scroll" -> {
@@ -319,17 +409,12 @@ object Input {
                 scroll(d.optDouble("dy", 0.0), d.optDouble("dx", 0.0), "ctrl" in m)
             }
             "text" -> {
-                val t = d.optString("text", "").take(500)
+                val t = d.optString("text", "").take(2000)
                 if (t.isNotEmpty()) svc()?.typeText(t)
             }
             "key" -> key(d.optString("key", ""), mods(d), d.optInt("count", 1).coerceIn(1, 50))
             "touch" -> touch(d.optJSONArray("pts") ?: JSONArray())
-            "global" -> when (d.optString("what")) {
-                "back" -> svc()?.global(AccessibilityService.GLOBAL_ACTION_BACK)
-                "home" -> svc()?.global(AccessibilityService.GLOBAL_ACTION_HOME)
-                "recents" -> svc()?.global(AccessibilityService.GLOBAL_ACTION_RECENTS)
-                "notifications" -> svc()?.global(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
-            }
+            "global" -> globalByName(d.optString("what"))
         }
     }
 }

@@ -35,3 +35,8 @@ android {
         checkReleaseBuilds false
     }
 }
+
+dependencies {
+    // QR codes: show (encode) on the host, scan with the camera on the controller
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+}

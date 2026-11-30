@@ -123,6 +123,17 @@ object Screen {
         dpi = s[2]
     }
 
+    /** A second mirror of the screen drawn into [surface] (the H.264 encoder's input). */
+    @Synchronized
+    fun createDisplay(w: Int, h: Int, surface: android.view.Surface): VirtualDisplay? {
+        val p = mp ?: return null
+        return try {
+            p.createVirtualDisplay("localdrop-h264", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /** Viewers ask for a picture width (sharper when they zoom in). */
     fun requestWidth(w: Int) {
         val nw = w.coerceIn(320, 1920)

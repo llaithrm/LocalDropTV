@@ -36,6 +36,51 @@ object Cfg {
         get() = p().getBoolean("autostart", false)
         set(v) = p().edit().putBoolean("autostart", v).apply()
 
+    /** One finger on the remote follows live (Android 8+); off = replayed when it lifts. */
+    var liveTouch: Boolean
+        get() = p().getBoolean("live_touch", true)
+        set(v) = p().edit().putBoolean("live_touch", v).apply()
+
+    var notify: Boolean
+        get() = p().getBoolean("notify", true)
+        set(v) = p().edit().putBoolean("notify", v).apply()
+
+    /** Stream quality when controlling another device: 0 fast, 1 balanced, 2 sharp. */
+    var quality: Int
+        get() = p().getInt("quality", 1)
+        set(v) = p().edit().putInt("quality", v.coerceIn(0, 2)).apply()
+
+    /** Mouse (touchpad) speed. */
+    var sens: Float
+        get() = p().getFloat("sens", 1.6f)
+        set(v) = p().edit().putFloat("sens", v.coerceIn(0.5f, 4f)).apply()
+
+    /** Default control mode on the control screen: true = direct touch, false = mouse. */
+    var directTouch: Boolean
+        get() = p().getBoolean("direct_touch", true)
+        set(v) = p().edit().putBoolean("direct_touch", v).apply()
+
+    private fun randomHex(n: Int): String {
+        val r = java.security.SecureRandom()
+        val b = ByteArray(n)
+        r.nextBytes(b)
+        return Util.hex(b)
+    }
+
+    /** This device's id / key when it talks to other LocalDrop servers. */
+    val cid: String
+        get() = p().getString("cid", null) ?: randomHex(6).also { p().edit().putString("cid", it).apply() }
+    val dkey: String
+        get() = p().getString("dkey", null) ?: randomHex(16).also { p().edit().putString("dkey", it).apply() }
+
+    fun token(host: String): String = p().getString("tok_$host", "") ?: ""
+    fun setToken(host: String, t: String) = p().edit().putString("tok_$host", t).apply()
+
+    /** Devices the user connected to before: JSON array of {ip, port, name, platform}. */
+    var savedHosts: String
+        get() = p().getString("hosts", "[]") ?: "[]"
+        set(v) = p().edit().putString("hosts", v).apply()
+
     /** "tv-sm-g955f.local" - the name other devices can type instead of the IP. */
     fun mdnsHost(): String = Util.hostLabel(name) + ".local"
 

@@ -36,6 +36,14 @@ class Api(private val ctx: Context) {
 
     private fun cid(r: Req): String = (r.h("x-cid").ifEmpty { r.q("cid") }).take(48)
 
+    /** Name of who sent something: the native app sends X-Name, the web page polls /api/state. */
+    private fun senderName(r: Req, me: String): String {
+        val xn = Http.dec(r.h("x-name")).trim()
+        if (xn.isNotEmpty() && !r.isLocal && me.isNotEmpty()) Store.touchDevice(me, r.ip, xn.take(36), Http.dec(r.h("x-type")))
+        if (r.isLocal) return Cfg.name
+        return Store.dev(me)?.name ?: xn.ifEmpty { r.ip }
+    }
+
     private fun authorized(r: Req): Boolean {
         val t = Cfg.authToken()
         if (t.isEmpty() || r.isLocal) return true
@@ -71,7 +79,9 @@ class Api(private val ctx: Context) {
                 .put("app", "localdrop").put("name", Cfg.name).put("v", 4).put("ver", Cfg.VERSION)
                 .put("pid", android.os.Process.myPid()).put("admin", false).put("mdns", Cfg.mdnsHost())
                 .put("port", Cfg.PORT).put("studio", false).put("hotspot", "").put("platform", "android")
-                .put("screen", Screen.running).put("input", Input.available), cors = true)
+                .put("screen", Screen.running).put("input", Input.available).put("h264", Screen.running)
+                .put("auth", Cfg.password.isNotEmpty()).put("sw", Screen.realW).put("sh", Screen.realH)
+                .put("cid", Cfg.cid), cors = true)
             "/", "/index.html" -> return Http.bytes(r, 200, page(), "text/html; charset=utf-8")
             "/favicon.ico" -> return Http.bytes(r, 204, ByteArray(0), "image/x-icon")
             "/manifest.json", "/sw.js", "/icon.svg", "/finder.html", "/api/qr" -> return Http.err(r, 404, "not found")
@@ -97,6 +107,7 @@ class Api(private val ctx: Context) {
             p == "/api/clipboard" -> Http.json(r, JSONObject().put("os_text", getClipboard()).put("history", Store.clipsJson()))
             p == "/api/remote/ws" -> remoteWs(r)
             p == "/api/remote/screen-ws" -> screenWs(r)
+            p == "/api/remote/h264-ws" -> h264Ws(r)
             p == "/api/remote/stream" -> mjpeg(r)
             p == "/api/remote/screen" -> {
                 if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
@@ -239,6 +250,11 @@ class Api(private val ctx: Context) {
                 var file = if (d.has("file_name") && !d.isNull("file_name")) Store.cleanName(d.optString("file_name")) else ""
                 if (file.isNotEmpty() && Store.safeFile(file)?.isFile != true) file = ""
                 val m = Store.addMsg(me, d.optString("recipient_cid", "all").take(48), text, reply, file)
+                if (!r.isLocal) {
+                    val who = senderName(r, me)
+                    Db.addText(text, who, r.ip)
+                    Notify.received(ctx, ctx.getString(R.string.notif_text_from, who), text.take(300))
+                }
                 Http.json(r, JSONObject().put("ok", true).put("message", m).put("msg", m))
             }
             "/api/clipboard" -> {
@@ -312,6 +328,9 @@ class Api(private val ctx: Context) {
             val f = Store.uniqueFile(name)
             if (!tmp.renameTo(f)) throw java.io.IOException("rename failed")
             Store.setMeta(f.name, me, rec)
+            val who = senderName(r, me)
+            Db.addFile(f, who, r.ip)
+            if (!r.isLocal) Notify.received(ctx, ctx.getString(R.string.notif_file_from, who), f.name)
             fin = f
             ok = true
         } finally {
@@ -533,6 +552,83 @@ class Api(private val ctx: Context) {
         } catch (_: Exception) {
         } finally {
             st.alive = false
+        }
+    }
+
+    /**
+     * Native controller video: hardware H.264 (see H264Session for the format).
+     * Phone -> server text: 'k' key frame, 'p <t>' ping, 'w <px>' width, 'b <bps>' bitrate,
+     * 'c0'/'c1' cursor feed. Server -> phone text: 'C x y shape', 'P <t>', 'NOSCREEN'.
+     */
+    private fun h264Ws(r: Req) {
+        val maxW = (r.q("w").toIntOrNull() ?: 1280).coerceIn(480, 1920)
+        val bps = (r.q("b").toIntOrNull() ?: 6_000_000).coerceIn(1_000_000, 20_000_000)
+        val fps = (r.q("fps").toIntOrNull() ?: 60).coerceIn(15, 60)
+        if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
+        if (!Ws.accept(r)) return
+        try {
+            r.sock.sendBufferSize = 128 * 1024
+        } catch (_: Exception) {
+        }
+        val wl = Any()
+        fun send(b: ByteArray, op: Int) = synchronized(wl) { Ws.send(r.out, b, op) }
+        if (!Screen.running) {
+            send("NOSCREEN".toByteArray(), 1)
+            return
+        }
+        val session = H264Session({ send(it, 2) }, maxW, bps, fps)
+        var feed = r.q("cur") == "client"
+        thread(isDaemon = true, name = "h264-reader") {
+            try {
+                while (session.alive) {
+                    val f = Ws.read(r.ins) ?: break
+                    if (f.op == 0x8) break
+                    if (f.op == 0x9) {
+                        send(f.data, 0xA)
+                        continue
+                    }
+                    if (f.op != 0x1) continue
+                    val t = f.text
+                    when {
+                        t == "k" -> session.requestKey()
+                        t.startsWith("p") -> send(("P" + t.substring(1).take(64)).toByteArray(), 1)
+                        t.startsWith("w ") -> t.substring(2).trim().toIntOrNull()?.let { session.setWidth(it) }
+                        t.startsWith("b ") -> t.substring(2).trim().toIntOrNull()?.let { session.setBitrate(it) }
+                        t == "c0" -> feed = false
+                        t == "c1" -> feed = true
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                session.alive = false
+            }
+        }
+        thread(isDaemon = true, name = "h264-cursor") {
+            var last = -1
+            try {
+                while (session.alive) {
+                    val v = Input.curVer
+                    if (feed && v != last) {
+                        last = v
+                        send("C ${(Input.cx * 10000).toInt()} ${(Input.cy * 10000).toInt()} 1".toByteArray(), 1)
+                    }
+                    Thread.sleep(15)
+                }
+            } catch (_: Exception) {
+                session.alive = false
+            }
+        }
+        try {
+            session.run()
+        } catch (_: Exception) {
+        } finally {
+            session.alive = false
+            if (!Screen.running) {
+                try {
+                    send("NOSCREEN".toByteArray(), 1)
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 

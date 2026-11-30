@@ -44,6 +44,7 @@ class ServerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Cfg.init(this)
         Store.init(this)
+        Db.init(this)
         Input.init(this)
         startForeground(1, notification())
         when (intent?.action) {

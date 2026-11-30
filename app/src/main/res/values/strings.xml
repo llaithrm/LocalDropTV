@@ -2,29 +2,142 @@
 <resources>
     <string name="app_name">LocalDrop TV</string>
     <string name="acc_label">LocalDrop TV - التحكم عن بعد</string>
-    <string name="acc_desc">يسمح للهواتف الأخرى في نفس الشبكة بالضغط والسحب والكتابة على هذا الجهاز عبر LocalDrop.</string>
+    <string name="acc_desc">يسمح للأجهزة الأخرى في نفس الشبكة باللمس والنقر والكتابة واستخدام الأزرار على هذا الجهاز عبر LocalDrop TV.</string>
 
-    <string name="title">LocalDrop TV</string>
-    <string name="subtitle">سيرفر نقل الشاشة والتحكم ونقل الملفات - افتح الرابط من أي هاتف في نفس الشبكة</string>
-    <string name="device_name">اسم الجهاز في الشبكة</string>
-    <string name="password">كلمة مرور (اختياري، اتركها فارغة بدون كلمة مرور)</string>
+    <!-- tabs -->
+    <string name="tab_devices">📡 الأجهزة</string>
+    <string name="tab_inbox">📥 المستلمات</string>
+    <string name="tab_host">📺 هذا الجهاز</string>
+    <string name="tab_settings">⚙️ الإعدادات</string>
+
+    <!-- devices -->
+    <string name="dev_scan">🔍 بحث</string>
+    <string name="dev_qr">📷 مسح QR</string>
+    <string name="dev_manual">➕ عنوان IP</string>
+    <string name="dev_none">لا توجد أجهزة بعد. تأكد أن LocalDrop TV مفتوح على الجهاز الآخر وأنكما على نفس الشبكة، ثم اضغط بحث.</string>
+    <string name="dev_offline">غير متصل</string>
+    <string name="dev_screen_on">الشاشة</string>
+    <string name="dev_screen_off">الشاشة متوقفة</string>
+    <string name="dev_input_on">التحكم</string>
+    <string name="dev_input_off">التحكم غير مفعل</string>
+    <string name="dev_control">🖥 تحكم</string>
+    <string name="dev_files">📤 ملفات</string>
+    <string name="dev_text">💬 نص</string>
+    <string name="dev_forget">حذف من القائمة</string>
+    <string name="dev_clip">إرسال الحافظة</string>
+    <string name="dev_scanning">جارٍ البحث في الشبكة…</string>
+    <string name="dev_scan_done">انتهى البحث: %d جهاز متصل</string>
+    <string name="dev_not_found">لم يتم العثور على LocalDrop في %s</string>
+    <string name="dev_qr_prompt">وجّه الكاميرا إلى رمز QR الظاهر في تبويب \"هذا الجهاز\" على الجهاز الآخر</string>
+
+    <!-- inbox -->
+    <string name="cat_all">الكل</string>
+    <string name="cat_image">صور</string>
+    <string name="cat_video">فيديو</string>
+    <string name="cat_audio">صوت</string>
+    <string name="cat_document">مستندات</string>
+    <string name="cat_app">تطبيقات</string>
+    <string name="cat_archive">مضغوطة</string>
+    <string name="cat_text">رسائل</string>
+    <string name="cat_other">أخرى</string>
+    <string name="cat_out">المُرسلة</string>
+    <string name="inbox_search">بحث بالاسم أو المرسل…</string>
+    <string name="inbox_folder">المجلد: %s</string>
+    <string name="inbox_empty">لا يوجد شيء هنا بعد.</string>
+    <string name="inbox_missing">الملف غير موجود (ربما حُذف)</string>
+    <string name="inbox_no_app">لا يوجد تطبيق لفتح هذا الملف</string>
+    <string name="open">فتح</string>
+    <string name="copy">نسخ</string>
+    <string name="copied">تم النسخ</string>
+    <string name="share">مشاركة</string>
+    <string name="remove_from_list">إزالة من القائمة</string>
+    <string name="delete_file">حذف الملف</string>
+    <string name="delete_confirm">حذف \"%s\" نهائياً من الجهاز؟</string>
+
+    <!-- host -->
+    <string name="host_qr_hint">امسح الرمز من تطبيق LocalDrop TV على هاتف آخر، أو بكاميرا الهاتف لفتح الواجهة في المتصفح</string>
+    <string name="host_has_password">محمي بكلمة مرور</string>
+    <string name="st_server">السيرفر (الاستلام والاكتشاف)</string>
+    <string name="st_screen">مشاركة الشاشة</string>
+    <string name="st_screen_detail_on">الأجهزة الأخرى ترى الشاشة الآن</string>
+    <string name="st_screen_detail_off">اضغط تشغيل ثم وافق على \"بدء التسجيل\"</string>
+    <string name="st_input">خدمة التحكم (اللمس والأزرار)</string>
+    <string name="st_input_detail_on">مفعّلة وتعمل</string>
+    <string name="st_input_detail_off">غير مفعّلة: افتح الإعدادات ← إمكانية الوصول ← الخدمات المثبتة ← LocalDrop TV ← تشغيل</string>
+    <string name="st_input_detail_stuck">مفعّلة في الإعدادات لكنها لا تعمل: أطفئها ثم شغّلها مرة أخرى من نفس المكان</string>
+    <string name="st_storage">الوصول للملفات</string>
+    <string name="st_battery">العمل في الخلفية</string>
+    <string name="st_battery_detail">يمنع النظام من إيقاف الاستلام والإشعارات عند إغلاق التطبيق</string>
+    <string name="test_control">🧪 اختبار التحكم على هذا الجهاز</string>
+    <string name="test_control_hint">بعد ثانية ستنزل لوحة الإشعارات وحدها ثم تعود. إن حدث ذلك فالتحكم يعمل.</string>
+    <string name="diag">أوامر مستلمة: %1$d  ·  أوامر نُفذت: %2$d</string>
+    <string name="diag_err">آخر خطأ: %s</string>
+    <string name="open_settings">الإعدادات</string>
+    <string name="allow">سماح</string>
+    <string name="start">تشغيل</string>
+    <string name="stop">إيقاف</string>
+
+    <!-- settings -->
+    <string name="device_name">اسم هذا الجهاز في الشبكة</string>
+    <string name="password">كلمة مرور الدخول إلى هذا الجهاز (فارغة = بدون كلمة مرور)</string>
+    <string name="password_hint">كلمة المرور</string>
     <string name="save">حفظ</string>
-    <string name="saved">تم الحفظ، أعد تشغيل السيرفر ليظهر الاسم الجديد في البحث</string>
-    <string name="btn_start">تشغيل السيرفر ونقل الشاشة</string>
-    <string name="btn_stop">إيقاف السيرفر</string>
-    <string name="btn_access">تفعيل التحكم (خدمة الوصول)</string>
-    <string name="btn_storage">السماح بالوصول للملفات</string>
-    <string name="btn_open">فتح الواجهة على هذا الجهاز</string>
+    <string name="saved">تم الحفظ</string>
     <string name="autostart">تشغيل تلقائي عند إقلاع الجهاز</string>
+    <string name="set_notify">إشعار عند استلام ملف أو رسالة</string>
+    <string name="set_live">اللمس الفوري (الإصبع يتحرك مباشرة على الجهاز المتحكَّم به)</string>
+    <string name="set_direct">وضع اللمس المباشر افتراضياً (بدلاً من الماوس)</string>
+    <string name="set_sens">سرعة الماوس</string>
 
-    <string name="st_server_on">السيرفر: يعمل</string>
-    <string name="st_server_off">السيرفر: متوقف</string>
-    <string name="st_screen_on">نقل الشاشة: يعمل</string>
-    <string name="st_screen_off">نقل الشاشة: متوقف (اضغط تشغيل ووافق على تسجيل الشاشة)</string>
-    <string name="st_input_on">التحكم باللمس: مفعل</string>
-    <string name="st_input_off">التحكم باللمس: غير مفعل - فعّل خدمة الوصول LocalDrop TV</string>
-    <string name="st_open_from">افتح من أي هاتف في نفس الشبكة:</string>
-    <string name="st_folder">مجلد الملفات:</string>
-    <string name="notif_title">LocalDrop TV يعمل</string>
+    <!-- control screen -->
+    <string name="ctl_connecting">جارٍ الاتصال…</string>
+    <string name="ctl_reconnecting">إعادة الاتصال…</string>
+    <string name="ctl_unreachable">الجهاز غير متاح، إعادة المحاولة…</string>
+    <string name="ctl_no_screen">مشاركة الشاشة متوقفة على الجهاز الآخر: افتح التطبيق عليه ← هذا الجهاز ← مشاركة الشاشة ← تشغيل</string>
+    <string name="ctl_no_input">⚠️ التحكم غير مفعّل على الجهاز الآخر: فعّل خدمة الوصول LocalDrop TV عليه</string>
+    <string name="ctl_denied">التحكم مقفل لهذا الجهاز</string>
+    <string name="ctl_password_title">كلمة مرور %s</string>
+    <string name="wrong_password">كلمة المرور غير صحيحة</string>
+    <string name="ctl_fit">⤢</string>
+    <string name="ctl_quality">الجودة</string>
+    <string name="ctl_mode_touch">👆 لمس</string>
+    <string name="ctl_mode_mouse">🖱 ماوس</string>
+    <string name="ctl_shortcuts">⋯ اختصارات</string>
+    <string name="ctl_type_here">اكتب هنا…</string>
+    <string name="q_fast">سريع (أقل تأخير)</string>
+    <string name="q_balanced">متوازن</string>
+    <string name="q_sharp">دقة عالية</string>
+
+    <!-- shortcuts -->
+    <string name="sc_quick">الإعدادات السريعة</string>
+    <string name="sc_split">تقسيم الشاشة</string>
+    <string name="sc_power">قائمة الطاقة</string>
+    <string name="sc_lock">قفل الشاشة</string>
+    <string name="sc_screenshot">لقطة شاشة</string>
+    <string name="sc_alttab">التبديل بين التطبيقات (Alt+Tab)</string>
+    <string name="sc_copy">نسخ (Ctrl+C)</string>
+    <string name="sc_paste">لصق (Ctrl+V)</string>
+    <string name="sc_cut">قص (Ctrl+X)</string>
+    <string name="sc_selall">تحديد الكل (Ctrl+A)</string>
+    <string name="sc_esc">رجوع (Esc)</string>
+    <string name="sc_enter">إدخال (Enter)</string>
+    <string name="sc_delete">حذف (Delete)</string>
+    <string name="sc_rightclick">نقرة يمين / ضغطة مطولة</string>
+    <string name="sc_send_clip">لصق حافظة هذا الهاتف هناك</string>
+    <string name="sc_send_text">إرسال رسالة نصية</string>
+    <string name="sc_send_files">إرسال ملفات</string>
+
+    <string name="sent_ok">تم الإرسال ✓</string>
+    <string name="send_failed">فشل الإرسال</string>
+    <string name="clip_empty">الحافظة فارغة</string>
+    <string name="sending_to">إرسال إلى %s</string>
+    <string name="sent_done">تم إرسال %1$d من %2$d إلى %3$s</string>
+
+    <!-- notifications -->
     <string name="notif_channel">سيرفر LocalDrop</string>
+    <string name="notif_title">LocalDrop TV يعمل</string>
+    <string name="notif_incoming_channel">المستلمات</string>
+    <string name="notif_transfer_channel">الإرسال</string>
+    <string name="notif_file_from">📥 ملف من %s</string>
+    <string name="notif_text_from">💬 رسالة من %s</string>
 </resources>

@@ -7,16 +7,20 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
  * Accessibility service = the only way (without root) for an app to touch the screen.
- * The user enables it once in Settings > Accessibility > LocalDrop TV.
+ * The user enables it once in Settings > Accessibility > Installed services > LocalDrop TV.
  */
 class InputService : AccessibilityService() {
     companion object {
         @Volatile var inst: InputService? = null
+            private set
+        @Volatile var lastError: String = ""
+        @Volatile var gestures = 0
             private set
     }
 
@@ -25,6 +29,7 @@ class InputService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         inst = this
+        lastError = ""
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
@@ -40,45 +45,202 @@ class InputService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
 
+    private fun maxX() = (Util.realSize(this)[0] - 1).toFloat()
+    private fun maxY() = (Util.realSize(this)[1] - 1).toFloat()
+
     /** One finger: points in screen pixels, start offset and duration in ms. */
     class Stroke(val pts: List<FloatArray>, val startMs: Long, val durMs: Long)
 
+    private val cb = object : AccessibilityService.GestureResultCallback() {
+        override fun onCompleted(gestureDescription: GestureDescription?) {
+            gestures++
+        }
+
+        override fun onCancelled(gestureDescription: GestureDescription?) {
+            lastError = "gesture cancelled"
+        }
+    }
+
+    /** A complete gesture (all fingers known): taps, clicks, swipes, pinches. */
     fun gesture(strokes: List<Stroke>) {
         if (strokes.isEmpty()) return
-        val sz = Util.realSize(this)
-        val maxX = (sz[0] - 1).toFloat()
-        val maxY = (sz[1] - 1).toFloat()
-        val b = GestureDescription.Builder()
-        var n = 0
-        for (s in strokes) {
-            if (s.pts.isEmpty()) continue
-            if (n >= GestureDescription.getMaxStrokeCount()) break
-            val path = Path()
-            val p0 = s.pts[0]
-            path.moveTo(p0[0].coerceIn(0f, maxX), p0[1].coerceIn(0f, maxY))
-            for (i in 1 until s.pts.size) {
-                val p = s.pts[i]
-                path.lineTo(p[0].coerceIn(0f, maxX), p[1].coerceIn(0f, maxY))
-            }
-            val start = s.startMs.coerceIn(0L, 50_000L)
-            val dur = s.durMs.coerceIn(1L, 55_000L - start)
-            b.addStroke(GestureDescription.StrokeDescription(path, start, dur))
-            n++
-        }
-        if (n == 0) return
-        val g = b.build()
         main.post {
             try {
-                dispatchGesture(g, null, null)
-            } catch (_: Exception) {
+                live.abort()
+                val mx = maxX()
+                val my = maxY()
+                val b = GestureDescription.Builder()
+                var n = 0
+                for (s in strokes) {
+                    if (s.pts.isEmpty()) continue
+                    if (n >= GestureDescription.getMaxStrokeCount()) break
+                    val path = Path()
+                    val p0 = s.pts[0]
+                    path.moveTo(p0[0].coerceIn(0f, mx), p0[1].coerceIn(0f, my))
+                    for (i in 1 until s.pts.size) {
+                        val p = s.pts[i]
+                        path.lineTo(p[0].coerceIn(0f, mx), p[1].coerceIn(0f, my))
+                    }
+                    val start = s.startMs.coerceIn(0L, 50_000L)
+                    val dur = s.durMs.coerceIn(1L, 55_000L - start)
+                    b.addStroke(GestureDescription.StrokeDescription(path, start, dur))
+                    n++
+                }
+                if (n > 0 && !dispatchGesture(b.build(), cb, main)) lastError = "dispatchGesture refused"
+            } catch (e: Exception) {
+                lastError = e.toString()
             }
         }
     }
 
-    fun global(action: Int) {
-        main.post { performGlobalAction(action) }
+    // ------------------------------------------------------------------ live finger
+    /**
+     * One finger that follows the remote finger while it moves (Android 8+):
+     * the stroke is sent in short pieces chained with continueStroke(), each piece
+     * starting exactly where the last one ended, the next one only after the last one
+     * finished. If Android cancels it once, live mode is switched off for this run
+     * and gestures are replayed when the finger lifts instead.
+     */
+    inner class Live {
+        private var desc: GestureDescription.StrokeDescription? = null
+        private var lastEnd: FloatArray? = null
+        private val pending = ArrayList<FloatArray>()
+        private var busy = false
+        private var up = false
+        private var active = false
+        private var lastTime = 0L
+        private var wiggle = false
+        @Volatile var broken = false
+
+        val isActive: Boolean get() = active
+
+        fun begin(p: FloatArray) {
+            abort()
+            active = true
+            up = false
+            pending.clear()
+            pending.add(clamp(p))
+            lastEnd = null
+            desc = null
+            lastTime = SystemClock.uptimeMillis()
+            pump()
+        }
+
+        fun add(p: FloatArray) {
+            if (!active) return
+            pending.add(clamp(p))
+            pump()
+        }
+
+        fun end(p: FloatArray?) {
+            if (!active) return
+            if (p != null) pending.add(clamp(p))
+            up = true
+            pump()
+        }
+
+        fun abort() {
+            active = false
+            pending.clear()
+            desc = null
+            lastEnd = null
+            busy = false
+        }
+
+        private fun clamp(p: FloatArray) = floatArrayOf(p[0].coerceIn(0f, maxX()), p[1].coerceIn(0f, maxY()))
+
+        private fun pump() {
+            if (!active || busy) return
+            val now = SystemClock.uptimeMillis()
+            val pts = ArrayList<FloatArray>()
+            val le = lastEnd
+            if (le != null) pts.add(le)
+            pts.addAll(pending)
+            pending.clear()
+            if (pts.isEmpty()) return
+            if (pts.size == 1) {
+                // finger held still: a tiny piece keeps it down (a zero-length path is refused)
+                val q = pts[0]
+                wiggle = !wiggle
+                pts.add(floatArrayOf(q[0], (q[1] + if (wiggle) 0.5f else -0.5f).coerceIn(0f, maxY())))
+            }
+            val path = Path()
+            path.moveTo(pts[0][0], pts[0][1])
+            for (i in 1 until pts.size) path.lineTo(pts[i][0], pts[i][1])
+            val dur = (now - lastTime).coerceIn(16L, 250L)
+            lastTime = now
+            val cont = !up
+            val prev = desc
+            val d = try {
+                if (prev == null) GestureDescription.StrokeDescription(path, 0, dur, cont)
+                else prev.continueStroke(path, 0, dur, cont)
+            } catch (e: Exception) {
+                lastError = e.toString()
+                broken = true
+                abort()
+                return
+            }
+            desc = d
+            lastEnd = pts[pts.size - 1]
+            busy = true
+            val ok = try {
+                dispatchGesture(GestureDescription.Builder().addStroke(d).build(), object : AccessibilityService.GestureResultCallback() {
+                    override fun onCompleted(g: GestureDescription?) {
+                        busy = false
+                        gestures++
+                        if (!active) return
+                        if (up && pending.isEmpty()) {
+                            active = false
+                            desc = null
+                            lastEnd = null
+                            return
+                        }
+                        if (pending.isEmpty() && !up) {
+                            // nothing new yet: wait a moment, then keep the finger down
+                            main.postDelayed({ pump() }, 30)
+                        } else {
+                            pump()
+                        }
+                    }
+
+                    override fun onCancelled(g: GestureDescription?) {
+                        busy = false
+                        if (active) {
+                            lastError = "live stroke cancelled"
+                            broken = true
+                        }
+                        abort()
+                    }
+                }, main)
+            } catch (e: Exception) {
+                lastError = e.toString()
+                false
+            }
+            if (!ok) {
+                busy = false
+                broken = true
+                abort()
+            }
+        }
     }
 
+    val live = Live()
+
+    /** Live mode can be used: Android 8+, setting on, and it never failed in this run. */
+    fun liveUsable(): Boolean = Build.VERSION.SDK_INT >= 26 && Cfg.liveTouch && !live.broken
+
+    fun liveBegin(p: FloatArray) = main.post { live.begin(p) }
+    fun liveAdd(p: FloatArray) = main.post { live.add(p) }
+    fun liveEnd(p: FloatArray?) = main.post { live.end(p) }
+
+    fun global(action: Int) {
+        main.post {
+            if (!performGlobalAction(action)) lastError = "global action $action refused"
+            else gestures++
+        }
+    }
+
+    // ------------------------------------------------------------------ text
     private fun focused(): AccessibilityNodeInfo? = try {
         rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
     } catch (_: Exception) {
@@ -88,6 +250,16 @@ class InputService : AccessibilityService() {
     private fun currentText(n: AccessibilityNodeInfo): String {
         if (Build.VERSION.SDK_INT >= 26 && n.isShowingHintText) return ""
         return n.text?.toString() ?: ""
+    }
+
+    private fun selection(n: AccessibilityNodeInfo, cur: String): IntArray {
+        var s = n.textSelectionStart
+        var e = n.textSelectionEnd
+        if (s < 0 || e < 0 || s > cur.length || e > cur.length) {
+            s = cur.length
+            e = cur.length
+        }
+        return if (s <= e) intArrayOf(s, e) else intArrayOf(e, s)
     }
 
     private fun setText(n: AccessibilityNodeInfo, text: String, caret: Int) {
@@ -104,19 +276,11 @@ class InputService : AccessibilityService() {
     /** Types into the focused text field (replaces the selection, like a keyboard). */
     fun typeText(txt: String) {
         main.post {
-            val n = focused() ?: return@post
+            val n = focused() ?: run { lastError = "no focused text field"; return@post }
             if (!n.isEditable) return@post
             val cur = currentText(n)
-            var s = n.textSelectionStart
-            var e = n.textSelectionEnd
-            if (s < 0 || e < 0 || s > cur.length || e > cur.length) {
-                s = cur.length
-                e = cur.length
-            }
-            if (s > e) {
-                val t = s; s = e; e = t
-            }
-            setText(n, cur.substring(0, s) + txt + cur.substring(e), s + txt.length)
+            val sel = selection(n, cur)
+            setText(n, cur.substring(0, sel[0]) + txt + cur.substring(sel[1]), sel[0] + txt.length)
         }
     }
 
@@ -126,15 +290,9 @@ class InputService : AccessibilityService() {
             if (!n.isEditable) return@post
             val cur = currentText(n)
             if (cur.isEmpty()) return@post
-            var s = n.textSelectionStart
-            var e = n.textSelectionEnd
-            if (s < 0 || e < 0 || s > cur.length || e > cur.length) {
-                s = cur.length
-                e = cur.length
-            }
-            if (s > e) {
-                val t = s; s = e; e = t
-            }
+            val sel = selection(n, cur)
+            var s = sel[0]
+            var e = sel[1]
             if (s == e) {
                 if (forward) {
                     if (e >= cur.length) return@post
@@ -177,7 +335,7 @@ class InputService : AccessibilityService() {
         main.post { focused()?.performAction(action) }
     }
 
-    /** Enter: new line in multi-line fields, otherwise the keyboard's "go/send" (Android 11+). */
+    /** Enter: new line in multi-line fields, otherwise the keyboard's "go / send" (Android 11+). */
     fun enter() {
         main.post {
             val n = focused() ?: return@post
@@ -185,6 +343,8 @@ class InputService : AccessibilityService() {
                 typeText("\n")
             } else if (Build.VERSION.SDK_INT >= 30) {
                 n.performAction(android.R.id.accessibilityActionImeEnter)
+            } else {
+                typeText("\n")
             }
         }
     }
