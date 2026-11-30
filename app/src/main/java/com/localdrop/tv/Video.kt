@@ -36,7 +36,7 @@ class H264Session(
         keyRequest = true
     }
 
-    fun setWidth(w: Int) {
+    fun changeWidth(w: Int) {
         val nw = w.coerceIn(480, 1920)
         if (nw != maxW) {
             maxW = nw
@@ -44,7 +44,7 @@ class H264Session(
         }
     }
 
-    fun setBitrate(b: Int) {
+    fun changeBitrate(b: Int) {
         bitrate = b.coerceIn(1_000_000, 20_000_000)
         restart = true
     }

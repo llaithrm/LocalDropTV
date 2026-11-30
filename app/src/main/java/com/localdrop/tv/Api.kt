@@ -592,8 +592,8 @@ class Api(private val ctx: Context) {
                     when {
                         t == "k" -> session.requestKey()
                         t.startsWith("p") -> send(("P" + t.substring(1).take(64)).toByteArray(), 1)
-                        t.startsWith("w ") -> t.substring(2).trim().toIntOrNull()?.let { session.setWidth(it) }
-                        t.startsWith("b ") -> t.substring(2).trim().toIntOrNull()?.let { session.setBitrate(it) }
+                        t.startsWith("w ") -> t.substring(2).trim().toIntOrNull()?.let { session.changeWidth(it) }
+                        t.startsWith("b ") -> t.substring(2).trim().toIntOrNull()?.let { session.changeBitrate(it) }
                         t == "c0" -> feed = false
                         t == "c1" -> feed = true
                     }
