@@ -28,7 +28,7 @@
 
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|smallestScreenSize"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|smallestScreenSize|uiMode"
             android:exported="true"
             android:launchMode="singleTask">
             <intent-filter>
@@ -39,7 +39,7 @@
 
         <activity
             android:name=".ControlActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|density|smallestScreenSize|navigation"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|density|smallestScreenSize|navigation|uiMode"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
@@ -52,7 +52,8 @@
         <service
             android:name=".ServerService"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
+            android:foregroundServiceType="mediaProjection"
+            android:stopWithTask="false" />
 
         <service
             android:name=".InputService"

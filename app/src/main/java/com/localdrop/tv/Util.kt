@@ -128,11 +128,19 @@ object Util {
 
     /** Real size of the phone's own display in pixels: [width, height, dpi]. */
     fun realSize(ctx: Context): IntArray {
-        val wm = ctx.applicationContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val dm = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        wm.defaultDisplay.getRealMetrics(dm)
-        return intArrayOf(dm.widthPixels, dm.heightPixels, dm.densityDpi)
+        return try {
+            val wm = ctx.applicationContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay?.getRealMetrics(dm)
+            intArrayOf(
+                dm.widthPixels.coerceAtLeast(1),
+                dm.heightPixels.coerceAtLeast(1),
+                dm.densityDpi.coerceAtLeast(1),
+            )
+        } catch (_: Exception) {
+            intArrayOf(1080, 1920, 320)
+        }
     }
 
     fun hex(b: ByteArray): String {

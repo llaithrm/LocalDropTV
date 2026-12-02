@@ -64,7 +64,7 @@
     <string name="st_input">خدمة التحكم (اللمس والأزرار)</string>
     <string name="st_input_detail_on">مفعّلة وتعمل</string>
     <string name="st_input_detail_off">غير مفعّلة: افتح الإعدادات ← إمكانية الوصول ← الخدمات المثبتة ← LocalDrop TV ← تشغيل</string>
-    <string name="st_input_detail_stuck">مفعّلة في الإعدادات لكنها لا تعمل: أطفئها ثم شغّلها مرة أخرى من نفس المكان</string>
+    <string name="st_input_detail_stuck">مفعّلة في الإعدادات لكنها متعطلة (malfunctioning): أطفئ LocalDrop TV ثم شغّلها مرة أخرى من نفس المكان، واسمح بالعمل في الخلفية</string>
     <string name="st_storage">الوصول للملفات</string>
     <string name="st_battery">العمل في الخلفية</string>
     <string name="st_battery_detail">يمنع النظام من إيقاف الاستلام والإشعارات عند إغلاق التطبيق</string>

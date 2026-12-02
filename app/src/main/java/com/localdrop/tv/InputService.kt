@@ -26,27 +26,58 @@ class InputService : AccessibilityService() {
 
     private val main = Handler(Looper.getMainLooper())
 
+    private fun ensureInit() {
+        try {
+            Cfg.init(this)
+            Input.init(this)
+        } catch (e: Exception) {
+            lastError = e.toString()
+        }
+    }
+
+    private fun onMain(block: () -> Unit) {
+        main.post {
+            try {
+                block()
+            } catch (e: Exception) {
+                lastError = e.toString()
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureInit()
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
+        ensureInit()
         inst = this
         lastError = ""
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
-        inst = null
+        live.abort()
+        main.removeCallbacksAndMessages(null)
+        if (inst === this) inst = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        inst = null
+        live.abort()
+        main.removeCallbacksAndMessages(null)
+        if (inst === this) inst = null
         super.onDestroy()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
-    override fun onInterrupt() {}
+    override fun onInterrupt() {
+        live.abort()
+    }
 
-    private fun maxX() = (Util.realSize(this)[0] - 1).toFloat()
-    private fun maxY() = (Util.realSize(this)[1] - 1).toFloat()
+    private fun maxX() = (Util.realSize(this)[0] - 1).coerceAtLeast(1).toFloat()
+    private fun maxY() = (Util.realSize(this)[1] - 1).coerceAtLeast(1).toFloat()
 
     /** One finger: points in screen pixels, start offset and duration in ms. */
     class Stroke(val pts: List<FloatArray>, val startMs: Long, val durMs: Long)
@@ -150,7 +181,7 @@ class InputService : AccessibilityService() {
         private fun clamp(p: FloatArray) = floatArrayOf(p[0].coerceIn(0f, maxX()), p[1].coerceIn(0f, maxY()))
 
         private fun pump() {
-            if (!active || busy) return
+            if (!active || busy || inst !== this@InputService) return
             val now = SystemClock.uptimeMillis()
             val pts = ArrayList<FloatArray>()
             val le = lastEnd
@@ -188,7 +219,7 @@ class InputService : AccessibilityService() {
                     override fun onCompleted(g: GestureDescription?) {
                         busy = false
                         gestures++
-                        if (!active) return
+                        if (!active || inst !== this@InputService) return
                         if (up && pending.isEmpty()) {
                             active = false
                             desc = null
@@ -197,9 +228,21 @@ class InputService : AccessibilityService() {
                         }
                         if (pending.isEmpty() && !up) {
                             // nothing new yet: wait a moment, then keep the finger down
-                            main.postDelayed({ pump() }, 30)
+                            main.postDelayed({
+                                try {
+                                    pump()
+                                } catch (e: Exception) {
+                                    lastError = e.toString()
+                                    abort()
+                                }
+                            }, 30)
                         } else {
-                            pump()
+                            try {
+                                pump()
+                            } catch (e: Exception) {
+                                lastError = e.toString()
+                                abort()
+                            }
                         }
                     }
 
@@ -227,14 +270,17 @@ class InputService : AccessibilityService() {
     val live = Live()
 
     /** Live mode can be used: Android 8+, setting on, and it never failed in this run. */
-    fun liveUsable(): Boolean = Build.VERSION.SDK_INT >= 26 && Cfg.liveTouch && !live.broken
+    fun liveUsable(): Boolean {
+        ensureInit()
+        return Build.VERSION.SDK_INT >= 26 && Cfg.liveTouch && !live.broken
+    }
 
-    fun liveBegin(p: FloatArray) = main.post { live.begin(p) }
-    fun liveAdd(p: FloatArray) = main.post { live.add(p) }
-    fun liveEnd(p: FloatArray?) = main.post { live.end(p) }
+    fun liveBegin(p: FloatArray) = onMain { live.begin(p) }
+    fun liveAdd(p: FloatArray) = onMain { live.add(p) }
+    fun liveEnd(p: FloatArray?) = onMain { live.end(p) }
 
     fun global(action: Int) {
-        main.post {
+        onMain {
             if (!performGlobalAction(action)) lastError = "global action $action refused"
             else gestures++
         }
@@ -275,76 +321,85 @@ class InputService : AccessibilityService() {
 
     /** Types into the focused text field (replaces the selection, like a keyboard). */
     fun typeText(txt: String) {
-        main.post {
-            val n = focused() ?: run { lastError = "no focused text field"; return@post }
-            if (!n.isEditable) return@post
-            val cur = currentText(n)
-            val sel = selection(n, cur)
-            setText(n, cur.substring(0, sel[0]) + txt + cur.substring(sel[1]), sel[0] + txt.length)
+        onMain {
+            val n = focused()
+            if (n == null) {
+                lastError = "no focused text field"
+            } else if (n.isEditable) {
+                val cur = currentText(n)
+                val sel = selection(n, cur)
+                setText(n, cur.substring(0, sel[0]) + txt + cur.substring(sel[1]), sel[0] + txt.length)
+            }
         }
     }
 
     fun backspace(forward: Boolean = false) {
-        main.post {
-            val n = focused() ?: return@post
-            if (!n.isEditable) return@post
-            val cur = currentText(n)
-            if (cur.isEmpty()) return@post
-            val sel = selection(n, cur)
-            var s = sel[0]
-            var e = sel[1]
-            if (s == e) {
-                if (forward) {
-                    if (e >= cur.length) return@post
-                    e = cur.offsetByCodePoints(e, 1)
-                } else {
-                    if (s == 0) return@post
-                    s = cur.offsetByCodePoints(s, -1)
+        onMain {
+            val n = focused()
+            if (n != null && n.isEditable) {
+                val cur = currentText(n)
+                if (cur.isNotEmpty()) {
+                    val sel = selection(n, cur)
+                    var s = sel[0]
+                    var e = sel[1]
+                    if (s == e) {
+                        if (forward) {
+                            if (e < cur.length) e = cur.offsetByCodePoints(e, 1)
+                        } else {
+                            if (s > 0) s = cur.offsetByCodePoints(s, -1)
+                        }
+                    }
+                    if (s != e) setText(n, cur.substring(0, s) + cur.substring(e), s)
                 }
             }
-            setText(n, cur.substring(0, s) + cur.substring(e), s)
         }
     }
 
     fun moveCaret(delta: Int, toEdge: Boolean = false) {
-        main.post {
-            val n = focused() ?: return@post
-            val cur = currentText(n)
-            var c = n.textSelectionEnd
-            if (c < 0 || c > cur.length) c = cur.length
-            c = if (toEdge) (if (delta < 0) 0 else cur.length) else (c + delta).coerceIn(0, cur.length)
-            val s = Bundle()
-            s.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, c)
-            s.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, c)
-            n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, s)
+        onMain {
+            val n = focused()
+            if (n != null) {
+                val cur = currentText(n)
+                var c = n.textSelectionEnd
+                if (c < 0 || c > cur.length) c = cur.length
+                c = if (toEdge) (if (delta < 0) 0 else cur.length) else (c + delta).coerceIn(0, cur.length)
+                val s = Bundle()
+                s.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, c)
+                s.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, c)
+                n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, s)
+            }
         }
     }
 
     fun selectAll() {
-        main.post {
-            val n = focused() ?: return@post
-            val len = currentText(n).length
-            val s = Bundle()
-            s.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-            s.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
-            n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, s)
+        onMain {
+            val n = focused()
+            if (n != null) {
+                val len = currentText(n).length
+                val s = Bundle()
+                s.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                s.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
+                n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, s)
+            }
         }
     }
 
     fun nodeAction(action: Int) {
-        main.post { focused()?.performAction(action) }
+        onMain { focused()?.performAction(action) }
     }
 
     /** Enter: new line in multi-line fields, otherwise the keyboard's "go / send" (Android 11+). */
     fun enter() {
-        main.post {
-            val n = focused() ?: return@post
-            if (n.isMultiLine) {
-                typeText("\n")
-            } else if (Build.VERSION.SDK_INT >= 30) {
-                n.performAction(android.R.id.accessibilityActionImeEnter)
-            } else {
-                typeText("\n")
+        onMain {
+            val n = focused()
+            if (n != null) {
+                if (n.isMultiLine) {
+                    typeText("\n")
+                } else if (Build.VERSION.SDK_INT >= 30) {
+                    n.performAction(android.R.id.accessibilityActionImeEnter)
+                } else {
+                    typeText("\n")
+                }
             }
         }
     }
