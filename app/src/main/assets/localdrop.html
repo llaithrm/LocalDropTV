@@ -558,6 +558,26 @@ main{flex:1;min-height:0;display:grid;gap:10px;padding:10px;overflow:hidden}
 .qr-target button{flex:1;border:1px solid var(--line);background:var(--surface2);border-radius:9px;padding:4px 0;font-size:11.5px;font-weight:700;cursor:pointer;color:inherit;font-family:inherit}
 .qr-target button.on{background:var(--brand);color:var(--brand-ink);border-color:var(--brand)}
 
+.fs-android-bar{
+  display:none;flex:none;gap:5px;padding:5px 8px;background:#07121e;border-top:1px solid #162a3e;
+  overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;direction:rtl;align-items:center;
+}
+.fs-android-bar::-webkit-scrollbar{display:none}
+.fs-android-bar.show{display:flex}
+.fs-android-bar button{
+  flex:none;height:34px;padding:0 10px;border-radius:9px;border:1px solid #223b52;background:#0e2033;
+  color:#e2e8f0;font-family:inherit;font-size:12px;font-weight:800;cursor:pointer;touch-action:manipulation;white-space:nowrap;
+}
+.fs-android-bar button:active{background:#0d9488;border-color:#2dd4bf;color:#fff}
+.apps-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:6px;max-height:220px;overflow:auto}
+.app-pill{
+  display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:8px 10px;border-radius:10px;
+  border:1px solid var(--line);background:var(--surface2);color:var(--ink);cursor:pointer;text-align:right;font-family:inherit;
+}
+.app-pill:active,.app-pill:hover{border-color:var(--brand);background:var(--soft)}
+.app-pill b{font-size:12.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%}
+.app-pill small{font-size:10px;color:var(--muted);direction:ltr;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%}
+
 /* نوافذ منبثقة */
 .sc-modal-list{display:flex;flex-direction:column;gap:6px;max-height:240px;overflow:auto;flex:none}
 .sc-item{display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--surface2);border:1px solid var(--line);border-radius:10px}
@@ -750,13 +770,24 @@ input[type=checkbox]{accent-color:var(--brand)}
         </div>
         <div class="ctrl-tile" onclick="openRemoteOverlay('rdp')">
           <div class="big">🖥️</div>
-          <b>شاشة الحاسوب</b>
-          <small>بث حي سريع MJPEG</small>
+          <b id="ctrlScrTitle">شاشة الحاسوب</b>
+          <small id="ctrlScrSub">بث حي سريع</small>
         </div>
         <div class="ctrl-tile" onclick="openShortcutsModal()">
-          <div class="big">⌨️</div>
-          <b>الاختصارات</b>
-          <small>تخصيص اختصارات ويندوز</small>
+          <div class="big">🚀</div>
+          <b id="ctrlScTitle">الاختصارات</b>
+          <small id="ctrlScSub">تطبيقات واختصارات التحكم</small>
+        </div>
+      </div>
+      <div class="clip-box" id="androidVolCard" hidden>
+        <div style="font-weight:800;font-size:13px">🔊 التحكم بالصوت والتشغيل</div>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
+          <button class="btn sm" onclick="sendVolume('down')">🔉 خفض −</button>
+          <button class="btn sm" onclick="sendVolume('mute')">🔇 كتم</button>
+          <button class="btn primary sm" onclick="sendVolume('up')">🔊 رفع +</button>
+          <button class="btn sm" onclick="sendMedia('prev')">⏮ السابق</button>
+          <button class="btn sm" onclick="sendMedia('playpause')">⏯ تشغيل/إيقاف</button>
+          <button class="btn sm" onclick="sendMedia('next')">⏭ التالي</button>
         </div>
       </div>
       <div class="clip-box">
@@ -842,10 +873,12 @@ input[type=checkbox]{accent-color:var(--brand)}
           <button class="fs-row" data-a="swap"><span class="ic">⇄</span><span class="tx"><b>عكس الأيسر والأيمن</b><small>للمستخدم الأعسر</small></span><i class="sw"></i></button>
           <button class="fs-row" data-a="strip"><span class="ic">↕️</span><span class="tx"><b>شريط التمرير على اليسار</b><small>الافتراضي: على اليمين</small></span><i class="sw"></i></button>
           <button class="fs-row" data-a="suggest"><span class="ic">💬</span><span class="tx"><b>اقتراحات الكيبورد</b><small>الاقتراحات والتصحيح التلقائي أثناء الكتابة</small></span><i class="sw"></i></button>
+          <button class="fs-row" id="fsDexPadRow" data-a="dexpad" hidden><span class="ic">🖥️</span><span class="tx"><b>وضع ماوس DeX (Android 9)</b><small>يحرك مؤشر DeX عبر لوحة لمس الهاتف</small></span><i class="sw"></i></button>
         </div>
         <h4>⚡ إجراءات سريعة</h4>
         <div class="fs-acts">
-          <button class="fs-act" data-a="paste">📋 لصق على الحاسوب</button>
+          <button class="fs-act" data-a="paste">📋 لصق النص</button>
+          <button class="fs-act" data-a="apps">🚀 التطبيقات والاختصارات</button>
           <button class="fs-act r-only" data-a="refresh">↻ تحديث البث</button>
         </div>
       </div>
@@ -887,6 +920,19 @@ input[type=checkbox]{accent-color:var(--brand)}
       <button data-t="direct" title="المس مكاناً لتنقر، اسحب لتسحب"><i>👆</i>لمس مباشر</button>
       <button data-t="touch" title="إيماءات Windows: قرص، تمرير، تدوير"><i>✋</i>متعدد</button>
     </div>
+  </div>
+
+  <!-- Android quick navigation, volume, media & apps bar -->
+  <div class="fs-android-bar" id="fsAndroidBar">
+    <button onclick="sendGlobal('back')" title="رجوع">◀ رجوع</button>
+    <button onclick="sendGlobal('home')" title="الرئيسية">⌂ الرئيسية</button>
+    <button onclick="sendGlobal('recents')" title="الأخيرة">▢ الأخيرة</button>
+    <button onclick="sendGlobal('notifications')" title="الإشعارات">🔔</button>
+    <button onclick="sendVolume('down')" title="خفض الصوت">🔉</button>
+    <button onclick="sendVolume('up')" title="رفع الصوت">🔊</button>
+    <button onclick="sendVolume('mute')" title="كتم الصوت">🔇</button>
+    <button onclick="sendMedia('playpause')" title="تشغيل/إيقاف">⏯</button>
+    <button onclick="openShortcutsModal()" style="border-color:#1f8f84;background:#0c2c31">🚀 التطبيقات</button>
   </div>
 
   <!-- Click dock (physical order, left to right): left | drag-lock | middle | right -->
@@ -1088,6 +1134,14 @@ input[type=checkbox]{accent-color:var(--brand)}
         <input id="scNewApp" class="search-inp" placeholder="notepad.exe  |  C:\Program Files\App\app.exe  |  https://..." style="direction:ltr;display:none">
         <input id="scNewArgs" class="search-inp" placeholder="وسائط اختيارية (مثال: C:\ملف.txt)" style="direction:ltr;display:none">
         <button class="btn primary sm" onclick="addShortcut()">➕ إضافة</button>
+      </div>
+      <div id="androidAppsBox" hidden style="display:flex;flex-direction:column;gap:7px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+          <b style="font-size:13px">🚀 تطبيقات الجهاز (اضغط لفتحها)</b>
+          <button class="btn sm" onclick="loadAndroidApps()">↻ تحديث</button>
+        </div>
+        <input id="appFilterInp" class="search-inp" placeholder="بحث في التطبيقات المثبتة…" oninput="renderAndroidApps()">
+        <div class="apps-grid" id="androidAppsGrid"></div>
       </div>
       <div style="font-weight:800;font-size:13px">المحفوظة:</div>
       <div class="sc-modal-list" id="scList"></div>
@@ -1291,6 +1345,78 @@ $('#gEnd').onclick=async()=>{
 };
 $('#qrTarget').addEventListener('click',e=>{const b=e.target.closest('button[data-q]');if(!b)return;qrTarget=b.dataset.q;store.set('ld_qr_target',qrTarget);drawQr()});
 
+let isAndroidHost=false,hostSw=1920,hostSh=1080,dexPadOn=false,androidApps=[];
+
+async function loadPingMeta(){
+  try{
+    const r=await fetch('/api/ping',{cache:'no-store'});
+    if(!r.ok)return;
+    const p=await r.json();
+    isAndroidHost=p.platform==='android';
+    if(p.sw>0)hostSw=p.sw;
+    if(p.sh>0)hostSh=p.sh;
+    dexPadOn=!!p.dex_pad;
+    applyHostPlatform(p);
+  }catch(e){}
+}
+
+function applyHostPlatform(p){
+  const a=isAndroidHost;
+  if($('#androidVolCard'))$('#androidVolCard').hidden=!a;
+  if($('#fsAndroidBar'))$('#fsAndroidBar').classList.toggle('show',a);
+  if($('#fsDexPadRow'))$('#fsDexPadRow').hidden=!a;
+  if($('#androidAppsBox'))$('#androidAppsBox').hidden=!a;
+  if(a){
+    if($('#ctrlScrTitle'))$('#ctrlScrTitle').textContent='شاشة الهاتف / TV';
+    if($('#ctrlScrSub'))$('#ctrlScrSub').textContent='عرض مباشر + تحكم كامل';
+    if($('#ctrlScTitle'))$('#ctrlScTitle').textContent='التطبيقات والاختصارات';
+    if($('#ctrlScSub'))$('#ctrlScSub').textContent='فتح التطبيقات والتحكم بالنظام';
+    if($('#scNewApp'))$('#scNewApp').placeholder='com.google.android.youtube  |  YouTube  |  https://...';
+    if($('#scNewKeys'))$('#scNewKeys').placeholder='VolumeUp  |  back  |  home  |  ctrl+c';
+    loadShortcuts();
+    if(typeof buildKxTray==='function')buildKxTray();
+    loadAndroidApps();
+    if(p&&p.input===false&&$('#fsUipi')&&remoteOpen){
+      $('#fsUipi').innerHTML='⚠️ خدمة التحكم (تسهيلات الاستخدام) غير مفعّلة على الجهاز<small>افتح تطبيق LocalDrop TV على الجهاز ← هذا الجهاز ← فعّل خدمة التحكم.</small><div class="ua"><button class="ghost" data-u="x">إخفاء</button></div>';
+      $('#fsUipi').classList.add('show');
+    }
+  }
+  syncSheet();
+}
+
+window.sendGlobal=what=>{sendRemoteInput({action:'global',what});vib(6)};
+window.sendVolume=dir=>{sendRemoteInput({action:'volume',dir});vib(6)};
+window.sendMedia=cmd=>{sendRemoteInput({action:'media',cmd});vib(6)};
+window.toggleDexPad=()=>{
+  dexPadOn=!dexPadOn;
+  sendRemoteInput({action:'dex_pad',on:dexPadOn});
+  syncSheet();
+  toast(dexPadOn?'✓ وضع ماوس DeX مفعّل (افتح لوحة اللمس على شاشة الهاتف)':'تم إيقاف وضع ماوس DeX',2400);
+};
+async function loadAndroidApps(){
+  if(!isAndroidHost)return;
+  try{
+    const r=await api('/api/apps');
+    if(!r.ok)return;
+    const d=await r.json();
+    androidApps=Array.isArray(d.apps)?d.apps:[];
+    if(d.dex_pad!==undefined)dexPadOn=!!d.dex_pad;
+    renderAndroidApps();
+  }catch(e){}
+}
+window.renderAndroidApps=()=>{
+  const grid=$('#androidAppsGrid');if(!grid)return;
+  const q=(($('#appFilterInp')&&$('#appFilterInp').value)||'').trim().toLowerCase();
+  const list=androidApps.filter(a=>!q||(a.name||'').toLowerCase().includes(q)||(a.pkg||'').toLowerCase().includes(q));
+  if(!list.length){grid.innerHTML='<div class="empty" style="padding:10px;grid-column:1/-1">لا توجد تطبيقات مطابقة</div>';return}
+  grid.innerHTML=list.slice(0,120).map(a=>`<button class="app-pill" onclick="launchAppDirect('${esc(a.name).replace(/'/g,"\\'")}','${esc(a.pkg).replace(/'/g,"\\'")}')"><b>🚀 ${esc(a.name)}</b><small>${esc(a.pkg)}</small></button>`).join('');
+};
+window.launchAppDirect=(name,pkg)=>{
+  sendRemoteInput({action:'launch',target:pkg});
+  vib(8);toast('🚀 '+name);
+  closeModal('shortcutsModal');
+};
+
 async function loadInfo(){
   try{
     const r=await api('/api/info');
@@ -1298,6 +1424,7 @@ async function loadInfo(){
     if(r.status===403){showGate(true,'تم حظر هذا الجهاز من قِبل المضيف.');return}
     info=await r.json();
   }catch(e){return}
+  loadPingMeta();
   isHost=!!info.local;
   curIp=info.ips.includes(location.hostname)?location.hostname:(location.hostname===info.mdns?info.mdns:info.ips[0]);
   // remember where the PC lives, so this page can find it again if its IP changes
@@ -1690,10 +1817,23 @@ const DEFAULT_APPS=[
   {name:'PowerShell',icon:'🟦',app:'powershell.exe'},{name:'أداة القص',icon:'✂️',app:'snippingtool.exe'},
   {name:'لوحة التحكم',icon:'🎛️',app:'control.exe'},{name:'Word',icon:'📘',app:'winword.exe'},{name:'Excel',icon:'📗',app:'excel.exe'}
 ];
+const ANDROID_SHORTCUTS=[
+  {name:'رجوع',icon:'◀',global:'back'},{name:'الرئيسية',icon:'⌂',global:'home'},
+  {name:'الأخيرة',icon:'▢',global:'recents'},{name:'الإشعارات',icon:'🔔',global:'notifications'},
+  {name:'السريعة',icon:'⚡',global:'quick'},{name:'لقطة شاشة',icon:'📸',global:'screenshot'},
+  {name:'تقسيم الشاشة',icon:'⊞',global:'split'},{name:'صوت +',icon:'🔊',keys:'VolumeUp'},
+  {name:'صوت −',icon:'🔉',keys:'VolumeDown'},{name:'كتم',icon:'🔇',keys:'VolumeMute'},
+  {name:'تشغيل/إيقاف',icon:'⏯',keys:'MediaPlayPause'},{name:'قفل الشاشة',icon:'🔒',global:'lock'}
+];
+const ANDROID_APPS=[
+  {name:'الإعدادات',icon:'⚙️',app:'com.android.settings'},{name:'Chrome',icon:'🌐',app:'com.android.chrome'},
+  {name:'YouTube',icon:'▶️',app:'com.google.android.youtube'},{name:'ملفاتي',icon:'📁',app:'com.sec.android.app.myfiles'},
+  {name:'المتصفح',icon:'🧭',app:'com.sec.android.app.sbrowser'},{name:'المعرض',icon:'🖼️',app:'com.sec.android.gallery3d'}
+];
 var launchT=0;
 function launchAck(ok,code){
   clearTimeout(launchT);
-  if(!ok)toast('تعذّر فتح التطبيق — تأكد من الاسم أو المسار ('+(code||'?')+')',3600);
+  if(!ok)toast(isAndroidHost?'تعذّر فتح التطبيق ('+(code||'?')+')':'تعذّر فتح التطبيق — تأكد من الاسم أو المسار ('+(code||'?')+')',3600);
 }
 // Windows blocks remote input in two cases; the PC tells us the moment it happens ('S {...}')
 let deskSt={},deskHidden='';
@@ -1736,11 +1876,15 @@ window.scSetType=t=>{
   $('#scNewApp').style.display=$('#scNewArgs').style.display=t==='app'?'':'none';
 };
 let userShortcuts=[];
+function scStoreKey(){return isAndroidHost?'ld_shortcuts_android':'ld_shortcuts'}
+function scDefaults(){return isAndroidHost?ANDROID_SHORTCUTS:DEFAULT_SHORTCUTS}
+function scDefaultApps(){return isAndroidHost?ANDROID_APPS:DEFAULT_APPS}
 function loadShortcuts(){
-  try{const s=store.get('ld_shortcuts');userShortcuts=s?JSON.parse(s):[DEFAULT_SHORTCUTS[0],DEFAULT_SHORTCUTS[1],DEFAULT_SHORTCUTS[3]]}catch(e){userShortcuts=[]}
+  const defs=scDefaults();
+  try{const s=store.get(scStoreKey());userShortcuts=s?JSON.parse(s):[defs[0],defs[1],defs[2],defs[7]||defs[3]].filter(Boolean)}catch(e){userShortcuts=[]}
   renderShortcutsBar();
 }
-function saveShortcutsLocal(){store.set('ld_shortcuts',JSON.stringify(userShortcuts))}
+function saveShortcutsLocal(){store.set(scStoreKey(),JSON.stringify(userShortcuts))}
 function renderShortcutsBar(){
   const row=$('#kbShortcutsRow');if(!row)return;
   let html=`<button class="kb-shortcut-btn" onclick="openShortcutsModal()" style="border-style:dashed"><span class="sc-ico">＋</span><span class="sc-lbl">إدارة</span></button>`;
@@ -1756,33 +1900,40 @@ function parseShortcutKeys(keysStr){
   const rk=keyParts[0];return {key:ALIAS[rk]||(rk.length===1?rk.toUpperCase():rk),mods};
 }
 window.fireShortcut=async idx=>{const sc=userShortcuts[idx];if(!sc)return;
+  if(sc.global){sendGlobal(sc.global);toast(`${sc.icon||'⚡'} ${sc.name}`);return}
   if(sc.app){sendRemoteInput({action:'launch',target:sc.app,args:sc.args||''});vib(8);toast(`${sc.icon||'🚀'} ${sc.name}`);
-    if(RI.open){clearTimeout(launchT);launchT=setTimeout(()=>toast('⚠️ لم يردّ السيرفر على فتح التطبيق — أغلق نافذة السيرفر وشغّل start_studio.bat من جديد',4800),2800)}return}
+    if(RI.open){clearTimeout(launchT);launchT=setTimeout(()=>toast(isAndroidHost?'⚠️ لم يردّ الجهاز على فتح التطبيق':'⚠️ لم يردّ السيرفر على فتح التطبيق — أغلق نافذة السيرفر وشغّل start_studio.bat من جديد',4200),2800)}return}
   const p=parseShortcutKeys(sc.keys);if(!p)return;sendRemoteInput({action:'key',key:p.key,mods:p.mods});toast(`${sc.icon||'⌨️'} ${sc.name}`)};
-window.openShortcutsModal=()=>{renderScList();renderScDefaults();$('#shortcutsModal').classList.add('show')};
+window.openShortcutsModal=()=>{renderScList();renderScDefaults();if(isAndroidHost)loadAndroidApps();$('#shortcutsModal').classList.add('show')};
 function renderScList(){
   const list=$('#scList');
   if(!userShortcuts.length){list.innerHTML='<div class="empty" style="padding:10px">لا توجد اختصارات</div>';return}
-  list.innerHTML=userShortcuts.map((sc,i)=>`<div class="sc-item"><span style="font-size:20px">${esc(sc.icon||'⌨️')}</span><div style="flex:1;min-width:0"><div class="sc-name">${esc(sc.name)}</div><div class="sc-keys">${esc(sc.app?(sc.app+(sc.args?' '+sc.args:'')):sc.keys)}</div></div><button class="btn sm warn" onclick="removeShortcut(${i})">حذف</button><button class="btn sm primary" onclick="fireShortcut(${i});closeModal('shortcutsModal')">تشغيل</button></div>`).join('');
+  list.innerHTML=userShortcuts.map((sc,i)=>`<div class="sc-item"><span style="font-size:20px">${esc(sc.icon||'⌨️')}</span><div style="flex:1;min-width:0"><div class="sc-name">${esc(sc.name)}</div><div class="sc-keys">${esc(sc.global?('global:'+sc.global):(sc.app?(sc.app+(sc.args?' '+sc.args:'')):sc.keys))}</div></div><button class="btn sm warn" onclick="removeShortcut(${i})">حذف</button><button class="btn sm primary" onclick="fireShortcut(${i});closeModal('shortcutsModal')">تشغيل</button></div>`).join('');
 }
 function renderScDefaults(){
-  $('#scDefaults').innerHTML=DEFAULT_SHORTCUTS.map((sc,i)=>`<button class="kb-shortcut-btn" onclick="addDefaultShortcut(${i})"><span class="sc-ico">${esc(sc.icon)}</span><span class="sc-lbl">${esc(sc.name)}</span></button>`).join('')
+  $('#scDefaults').innerHTML=scDefaults().map((sc,i)=>`<button class="kb-shortcut-btn" onclick="addDefaultShortcut(${i})"><span class="sc-ico">${esc(sc.icon)}</span><span class="sc-lbl">${esc(sc.name)}</span></button>`).join('')
     +'<div style="flex-basis:100%;font-weight:800;font-size:12.5px;color:var(--muted);margin-top:6px">🚀 تطبيقات جاهزة:</div>'
-    +DEFAULT_APPS.map((sc,i)=>`<button class="kb-shortcut-btn app" onclick="addDefaultApp(${i})"><span class="sc-ico">${esc(sc.icon)}</span><span class="sc-lbl">${esc(sc.name)}</span></button>`).join('');
+    +scDefaultApps().map((sc,i)=>`<button class="kb-shortcut-btn app" onclick="addDefaultApp(${i})"><span class="sc-ico">${esc(sc.icon)}</span><span class="sc-lbl">${esc(sc.name)}</span></button>`).join('');
 }
-window.addDefaultApp=idx=>{const sc=DEFAULT_APPS[idx];if(userShortcuts.find(x=>x.app===sc.app)){toast('موجود');return}userShortcuts.push({...sc});saveShortcutsLocal();renderScList();renderShortcutsBar();toast('تمت الإضافة ✓')};
-window.addDefaultShortcut=idx=>{const sc=DEFAULT_SHORTCUTS[idx];if(userShortcuts.find(x=>x.keys===sc.keys)){toast('موجود');return}userShortcuts.push({...sc});saveShortcutsLocal();renderScList();renderShortcutsBar();toast('تمت الإضافة ✓')};
+window.addDefaultApp=idx=>{const sc=scDefaultApps()[idx];if(!sc)return;if(userShortcuts.find(x=>x.app===sc.app)){toast('موجود');return}userShortcuts.push({...sc});saveShortcutsLocal();renderScList();renderShortcutsBar();toast('تمت الإضافة ✓')};
+window.addDefaultShortcut=idx=>{const sc=scDefaults()[idx];if(!sc)return;if(userShortcuts.find(x=>(sc.global&&x.global===sc.global)||(sc.keys&&x.keys===sc.keys))){toast('موجود');return}userShortcuts.push({...sc});saveShortcutsLocal();renderScList();renderShortcutsBar();toast('تمت الإضافة ✓')};
 window.addShortcut=()=>{
-  const name=$('#scNewName').value.trim(),icon=$('#scNewIcon').value.trim()||'⌨️',keys=$('#scNewKeys').value.trim().toLowerCase();
+  const name=$('#scNewName').value.trim(),icon=$('#scNewIcon').value.trim()||'⌨️',keys=$('#scNewKeys').value.trim();
   if(scType==='app'){
     const app=$('#scNewApp').value.trim(),args=$('#scNewArgs').value.trim();
-    if(!name||!app){toast('اكتب الاسم ومسار التطبيق');return}
+    if(!name||!app){toast('اكتب الاسم ومعرّف التطبيق أو الرابط');return}
     userShortcuts.push({name,icon:$('#scNewIcon').value.trim()||'🚀',app,args});saveShortcutsLocal();
     $('#scNewName').value='';$('#scNewIcon').value='';$('#scNewApp').value='';$('#scNewArgs').value='';
     renderScList();renderShortcutsBar();toast('تمت الإضافة ✓');return;
   }
-  if(!name||!keys||!parseShortcutKeys(keys)){toast('تأكد من الاسم وصيغة المفاتيح');return}
-  userShortcuts.push({name,icon,keys});saveShortcutsLocal();$('#scNewName').value='';$('#scNewIcon').value='';$('#scNewKeys').value='';
+  const kl=keys.toLowerCase();
+  if(isAndroidHost&&['back','home','recents','notifications','quick','power','split','lock','screenshot'].includes(kl)){
+    if(!name){toast('اكتب الاسم');return}
+    userShortcuts.push({name,icon,global:kl});saveShortcutsLocal();$('#scNewName').value='';$('#scNewIcon').value='';$('#scNewKeys').value='';
+    renderScList();renderShortcutsBar();toast('تمت الإضافة ✓');return;
+  }
+  if(!name||!kl||!parseShortcutKeys(kl)){toast('تأكد من الاسم وصيغة المفاتيح');return}
+  userShortcuts.push({name,icon,keys:kl});saveShortcutsLocal();$('#scNewName').value='';$('#scNewIcon').value='';$('#scNewKeys').value='';
   renderScList();renderShortcutsBar();toast('تمت الإضافة ✓');
 };
 window.removeShortcut=idx=>{userShortcuts.splice(idx,1);saveShortcutsLocal();renderScList();renderShortcutsBar()};
@@ -1895,7 +2046,10 @@ function setRemoteSubMode(m){
   $('#rdpStage').style.display=isR?'flex':'none';
   updateDock();
   toggleSheet(false);
-  if(isR)startRdpStream();else stopRdpStream();
+  if(isR){
+    if(rdpTouchMode==='pointer'){CUR.on=true;if(!CUR.shown){CUR.shown=1;$('#rdpArrow').innerHTML=CURSOR_SVG[1]}placeArrow(false)}
+    startRdpStream();
+  }else stopRdpStream();
   touchPop(false);
   riBadge();
 }
@@ -1908,8 +2062,10 @@ function updateDock(){
 function setRdpTouchMode(m,quiet){
   if(!TOUCH_MODES[m])m='pointer';
   rdpTouchMode=m;rdpDirectTouch=m==='direct';store.set('ld_rdp_touch',m);
+  if(m==='pointer'){CUR.on=true;if(!CUR.shown){CUR.shown=1;$('#rdpArrow').innerHTML=CURSOR_SVG[1]}placeArrow(false)}
+  else if($('#rdpArrow'))$('#rdpArrow').style.display='none';
   updateDock();syncSheet();
-  if(!quiet)toast({pointer:'مؤشر دقيق: لوحة لمس فوق الشاشة',direct:'لمس مباشر: المس مكاناً لتنقر، اسحب لتسحب',touch:'لمس متعدد حقيقي: إيماءات Windows (قرص، تمرير، تدوير)'}[m],1800);
+  if(!quiet)toast({pointer:'مؤشر دقيق: لوحة لمس فوق الشاشة',direct:'لمس مباشر: المس مكاناً لتنقر، اسحب لتسحب',touch:'لمس متعدد حقيقي: إيماءات متعددة الأصابع'}[m],1800);
 }
 window.toggleRdpTouchMode=()=>{const k=Object.keys(TOUCH_MODES);setRdpTouchMode(k[(k.indexOf(rdpTouchMode)+1)%k.length])};
 
@@ -2135,6 +2291,13 @@ function applyAccel(rawDx,rawDy,ts){
   const gain=A.k?Math.min(A.max,1+A.k*Math.pow(over,0.85)):1;
   const k=sensVal*gain,mx=rawDx*k,my=rawDy*k;
   pendDx+=mx;pendDy+=my;pendT=now;
+  if(remoteOpen&&remoteMode==='rdp'&&rdpTouchMode==='pointer'&&!dexPadOn){
+    const w=hostSw||1920,h=hostSh||1080;
+    CUR.on=true;if(!CUR.shown){CUR.shown=1;$('#rdpArrow').innerHTML=CURSOR_SVG[1]}
+    CUR.x=Math.max(0,Math.min(1,CUR.x+mx/w));
+    CUR.y=Math.max(0,Math.min(1,CUR.y+my/h));
+    placeArrow(true);
+  }
   flushMove();
   return [mx,my];
 }
@@ -2399,11 +2562,18 @@ function kxRowHtml(r){
   if(r.type!=='mine')inner=r.keys.map(sp=>kxBtn(sp,r.id)).join('');
   return '<div class="kx-r" data-kxrow="'+r.id+'"><div class="kx-sc"'+(r.type==='mine'?' id="kbShortcutsRow"':'')+'>'+inner+'</div></div>';
 }
+const KX_ANDROID_ROW={id:'android',type:'combo',keys:[
+  kxK('رجوع','',{g:'back',s:'◀'}),kxK('الرئيسية','',{g:'home',s:'⌂'}),kxK('الأخيرة','',{g:'recents',s:'▢'}),
+  kxK('إشعارات','',{g:'notifications',s:'🔔'}),kxK('سريعة','',{g:'quick',s:'⚡'}),kxK('لقطة','',{g:'screenshot',s:'📸'}),
+  kxK('تقسيم','',{g:'split',s:'⊞'}),kxK('طاقة','',{g:'power',s:'⏻'}),kxK('قفل','',{g:'lock',s:'🔒'})
+]};
 function buildKxTray(){
   const ext=$('#fsKbExtras');if(!ext)return;
+  ext.innerHTML='';
   KXSPECS=[];
+  const rows=isAndroidHost?[KX_ROWS[0],KX_ANDROID_ROW,KX_ROWS[10],KX_ROWS[1],KX_ROWS[2],KX_ROWS[3],KX_ROWS[6],KX_ROWS[7],KX_ROWS[8]]:KX_ROWS;
   // the key row (Ctrl/Alt/Shift/Win...) is sticky so modifiers stay reachable while the other rows scroll
-  ext.insertAdjacentHTML('beforeend',KX_ROWS.map(kxRowHtml).join(''));
+  ext.insertAdjacentHTML('beforeend',rows.map(kxRowHtml).join(''));
   if(typeof renderShortcutsBar==='function')renderShortcutsBar();
 }
 function kxSyncLang(){
@@ -2426,6 +2596,7 @@ window.kxLangSend=()=>{
 function kxLangCycle(){kxLang=(kxLang+1)%KX_LANG.length;store.set('ld_kx_lang',String(kxLang));kxSyncLang();vib(15);toast('🌐 اختصار اللغة صار: '+KX_LANG[kxLang].t+'  (اضغط الزر لتجربته)',2400)}
 function kxFire(b){
   const sp=KXSPECS[+b.dataset.kx];if(!sp)return;
+  if(sp.g){sendGlobal(sp.g);vib(6);return}
   if(sp.mod){toggleMod(sp.mod);return}
   if(sp.go==='lang'){window.kxLangSend();return}
   if(sp.txt){sendRemoteInput({action:'text',text:sp.txt});if(activeMods.size){activeMods.clear();updateModButtons()}vib(6);return}
@@ -2796,6 +2967,7 @@ function syncSheet(){
     else if(a==='swap')on=swapButtons;
     else if(a==='strip')on=stripLeft;
     else if(a==='suggest')on=kbSuggest;
+    else if(a==='dexpad')on=dexPadOn;
     b.classList.toggle('on',on);
   });
   document.querySelectorAll('#fsTouchPop [data-t]').forEach(b=>b.classList.toggle('on',b.dataset.t===rdpTouchMode));
@@ -2816,6 +2988,8 @@ $('#fsSheet').addEventListener('click',e=>{
   else if(a==='swap')toggleSwapButtons();
   else if(a==='strip')toggleStripSide();
   else if(a==='suggest')toggleKbSuggest();
+  else if(a==='dexpad')toggleDexPad();
+  else if(a==='apps'){toggleSheet(false);openShortcutsModal()}
   else if(a==='paste'){toggleSheet(false);quickPasteToPc()}
   else if(a==='refresh'){toggleSheet(false);restartRdpStream()}
 });

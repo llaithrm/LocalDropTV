@@ -133,8 +133,41 @@
     <string name="set_direct">وضع اللمس المباشر افتراضياً</string>
     <string name="set_direct_sub">استخدام اللمس المباشر بدلاً من مؤشر الماوس عند فتح التحكم</string>
     <string name="set_sens">سرعة الماوس</string>
+    <string name="set_vol_keys">التحكم بالصوت عبر أزرار الهاتف</string>
+    <string name="set_vol_keys_sub">استخدام أزرار رفع وخفض الصوت في شاشة التحكم لرفع وخفض صوت الجهاز البعيد</string>
+    <string name="set_dex_pad">وضع ماوس DeX (لوحة اللمس على الهاتف)</string>
+    <string name="set_dex_pad_sub">يحوّل حركة الماوس ونقراته إلى إيماءات لوحة لمس DeX على شاشة الهاتف الأساسية (Android 9)</string>
     <string name="mode_badge_dex">وضع DeX</string>
     <string name="mode_badge_phone">وضع الهاتف</string>
+
+    <!-- control enhancements -->
+    <string name="ctl_apps">🚀 تطبيقات</string>
+    <string name="ctl_volume">🔊 صوت</string>
+    <string name="ctl_apps_title">فتح تطبيق على %s</string>
+    <string name="ctl_apps_search">بحث عن تطبيق…</string>
+    <string name="ctl_apps_add">➕ إضافة تطبيق / رابط يدوياً</string>
+    <string name="ctl_apps_name_hint">اسم التطبيق (مثال: يوتيوب أو المتصفح)</string>
+    <string name="ctl_apps_target_hint">اسم الحزمة أو الرابط (مثال: com.google.android.youtube أو https://...)</string>
+    <string name="ctl_apps_launched">تم فتح %s ✓</string>
+    <string name="ctl_apps_failed">تعذّر فتح التطبيق (%s)</string>
+    <string name="ctl_apps_loading">جارٍ تحميل التطبيقات…</string>
+    <string name="ctl_vol_title">الصوت والوسائط</string>
+    <string name="ctl_vol_up">🔊 رفع +</string>
+    <string name="ctl_vol_down">🔉 خفض −</string>
+    <string name="ctl_vol_mute">🔇 كتم</string>
+    <string name="ctl_media_play">⏯ تشغيل/إيقاف</string>
+    <string name="ctl_media_next">⏭ التالي</string>
+    <string name="ctl_media_prev">⏮ السابق</string>
+    <string name="ctl_mouse_left">🖱 نقر</string>
+    <string name="ctl_mouse_drag">✊ سحب</string>
+    <string name="ctl_mouse_drag_on">✊ ممسوك</string>
+    <string name="ctl_mouse_right">🖱 أيمن</string>
+    <string name="ctl_mouse_dexpad">🖥 ماوس DeX</string>
+    <string name="sc_home">الرئيسية</string>
+    <string name="sc_back">رجوع</string>
+    <string name="sc_recents">التطبيقات الأخيرة</string>
+    <string name="sc_notif">لوحة الإشعارات</string>
+    <string name="sc_vol_keys_toggle">تبديل أزرار صوت هذا الهاتف للتحكم بالبعيد</string>
 
     <!-- control screen -->
     <string name="ctl_connecting">جارٍ الاتصال…</string>

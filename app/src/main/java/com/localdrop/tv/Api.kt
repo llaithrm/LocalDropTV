@@ -75,14 +75,19 @@ class Api(private val ctx: Context) {
     private fun get(r: Req) {
         val p = r.path
         when (p) {
-            "/api/ping" -> return Http.json(r, JSONObject()
-                .put("app", "localdrop").put("name", Cfg.name).put("v", 4).put("ver", Cfg.VERSION)
-                .put("pid", android.os.Process.myPid()).put("admin", false).put("mdns", Cfg.mdnsHost())
-                .put("port", Cfg.PORT).put("studio", false).put("hotspot", "").put("platform", "android")
-                .put("screen", Screen.running).put("input", Input.available).put("h264", Screen.running)
-                .put("auth", Cfg.password.isNotEmpty()).put("sw", Screen.realW).put("sh", Screen.realH)
-                .put("display_id", Screen.captureDisplayId).put("touch_multi_display", android.os.Build.VERSION.SDK_INT >= 30)
-                .put("cid", Cfg.cid), cors = true)
+            "/api/ping" -> {
+                val vol = Input.volumeInfo(ctx)
+                return Http.json(r, JSONObject()
+                    .put("app", "localdrop").put("name", Cfg.name).put("v", 4).put("ver", Cfg.VERSION)
+                    .put("pid", android.os.Process.myPid()).put("admin", false).put("mdns", Cfg.mdnsHost())
+                    .put("port", Cfg.PORT).put("studio", false).put("hotspot", "").put("platform", "android")
+                    .put("screen", Screen.running).put("input", Input.available).put("h264", Screen.running)
+                    .put("auth", Cfg.password.isNotEmpty()).put("sw", Screen.realW).put("sh", Screen.realH)
+                    .put("display_id", Screen.captureDisplayId).put("touch_multi_display", android.os.Build.VERSION.SDK_INT >= 30)
+                    .put("dex_pad", Cfg.dexPadMode).put("dex_active", Util.isDexActive(ctx))
+                    .put("vol", vol[0]).put("vol_max", vol[1]).put("muted", vol[2] != 0)
+                    .put("cid", Cfg.cid), cors = true)
+            }
             "/", "/index.html" -> return Http.bytes(r, 200, page(), "text/html; charset=utf-8")
             "/favicon.ico" -> return Http.bytes(r, 204, ByteArray(0), "image/x-icon")
             "/manifest.json", "/sw.js", "/icon.svg", "/finder.html", "/api/qr" -> return Http.err(r, 404, "not found")
@@ -104,6 +109,10 @@ class Api(private val ctx: Context) {
                     .put("ver", Cfg.VERSION).put("peer_ip", if (r.isLocal) "" else Util.ip()))
             }
             p == "/api/state" -> state(r)
+            p == "/api/apps" -> Http.json(r, JSONObject()
+                .put("apps", Input.appsList(ctx))
+                .put("dex_pad", Cfg.dexPadMode)
+                .put("display_id", Screen.captureDisplayId))
             p == "/api/preview" -> preview(r)
             p == "/api/clipboard" -> Http.json(r, JSONObject().put("os_text", getClipboard()).put("history", Store.clipsJson()))
             p == "/api/remote/ws" -> remoteWs(r)
@@ -272,8 +281,20 @@ class Api(private val ctx: Context) {
             }
             "/api/remote/input" -> {
                 if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
-                Input.handle(r.json())
-                Http.json(r, JSONObject().put("ok", true))
+                val d = r.json()
+                if (d.optString("action") == "launch") {
+                    val (ok, err) = Input.launch(d.optString("target", ""), d.optString("display", ""))
+                    Http.json(r, JSONObject().put("ok", ok).put("error", err))
+                } else {
+                    Input.handle(d)
+                    Http.json(r, JSONObject().put("ok", true))
+                }
+            }
+            "/api/remote/launch" -> {
+                if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
+                val d = r.json()
+                val (ok, err) = Input.launch(d.optString("target", ""), d.optString("display", ""))
+                Http.json(r, JSONObject().put("ok", ok).put("error", err))
             }
             "/api/devices/rename" -> {
                 val d = r.json()
@@ -407,7 +428,14 @@ class Api(private val ctx: Context) {
                         }
                         t.startsWith("p") -> synchronized(wl) { Ws.send(r.out, ("P" + t.substring(1).take(64)).toByteArray(), 1) }
                         t.startsWith("{") -> try {
-                            Input.handle(JSONObject(t))
+                            val d = JSONObject(t)
+                            if (d.optString("action") == "launch") {
+                                val (ok, err) = Input.launch(d.optString("target", ""), d.optString("display", ""))
+                                val ack = if (ok) "L1" else "L0 $err"
+                                synchronized(wl) { Ws.send(r.out, ack.toByteArray(), 1) }
+                            } else {
+                                Input.handle(d)
+                            }
                         } catch (_: Exception) {
                         }
                     }

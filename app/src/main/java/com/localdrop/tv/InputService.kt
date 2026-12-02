@@ -2,12 +2,22 @@ package com.localdrop.tv
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.Display
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -59,6 +69,8 @@ class InputService : AccessibilityService() {
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         live.abort()
+        pad.abort()
+        hideCursorNow()
         main.removeCallbacksAndMessages(null)
         if (inst === this) inst = null
         return super.onUnbind(intent)
@@ -66,6 +78,8 @@ class InputService : AccessibilityService() {
 
     override fun onDestroy() {
         live.abort()
+        pad.abort()
+        hideCursorNow()
         main.removeCallbacksAndMessages(null)
         if (inst === this) inst = null
         super.onDestroy()
@@ -74,6 +88,7 @@ class InputService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {
         live.abort()
+        pad.abort()
     }
 
     private fun targetDisplayId(): Int = if (Screen.running) Screen.captureDisplayId else Util.resolveDisplayId(this)
@@ -417,4 +432,380 @@ class InputService : AccessibilityService() {
             }
         }
     }
+
+    // ------------------------------------------------------------------ host mouse cursor overlay
+    private class CursorSprite(ctx: Context) : View(ctx) {
+        var pulse = false
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            style = Paint.Style.STROKE
+            strokeWidth = 2.6f
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(14, 165, 233)
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+        }
+        private val arrow = Path()
+
+        override fun onDraw(c: Canvas) {
+            val d = resources.displayMetrics.density
+            val ox = 6f * d
+            val oy = 6f * d
+            if (pulse) c.drawCircle(ox, oy, 7f * d, ring)
+            arrow.reset()
+            arrow.moveTo(ox, oy)
+            arrow.lineTo(ox, oy + 19f * d)
+            arrow.lineTo(ox + 4.8f * d, oy + 14.5f * d)
+            arrow.lineTo(ox + 8.6f * d, oy + 22f * d)
+            arrow.lineTo(ox + 11.4f * d, oy + 20.6f * d)
+            arrow.lineTo(ox + 7.6f * d, oy + 13.5f * d)
+            arrow.lineTo(ox + 13.5f * d, oy + 13.5f * d)
+            arrow.close()
+            c.drawPath(arrow, fill)
+            c.drawPath(arrow, edge)
+        }
+    }
+
+    private var cursorWm: WindowManager? = null
+    private var cursorView: CursorSprite? = null
+    private var cursorLp: WindowManager.LayoutParams? = null
+    private var cursorDispId = -1
+    private val hideCursorTask = Runnable { hideCursorNow() }
+    private val clearPulseTask = Runnable {
+        cursorView?.let {
+            it.pulse = false
+            it.invalidate()
+        }
+    }
+
+    private fun hideCursorNow() {
+        main.removeCallbacks(hideCursorTask)
+        main.removeCallbacks(clearPulseTask)
+        val v = cursorView ?: return
+        cursorView = null
+        try {
+            cursorWm?.removeViewImmediate(v)
+        } catch (_: Exception) {
+        }
+        cursorWm = null
+        cursorLp = null
+        cursorDispId = -1
+    }
+
+    fun hideCursor() {
+        onMain { hideCursorNow() }
+    }
+
+    fun showCursor(nx: Float, ny: Float, pulse: Boolean) {
+        onMain {
+            if (inst !== this) return@onMain
+            val did = targetDisplayId()
+            if (cursorView != null && cursorDispId != did) hideCursorNow()
+            val sz = Util.displaySize(this, did)
+            val d = resources.displayMetrics.density
+            val off = (6f * d).toInt()
+            val px = (nx.coerceIn(0f, 1f) * (sz[0] - 1)).toInt() - off
+            val py = (ny.coerceIn(0f, 1f) * (sz[1] - 1)).toInt() - off
+
+            if (cursorView == null) {
+                var wm: WindowManager? = null
+                var hostCtx: Context = this
+                if (did != Display.DEFAULT_DISPLAY && Build.VERSION.SDK_INT >= 26) {
+                    try {
+                        val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                        val disp = dm.getDisplay(did)
+                        if (disp != null) {
+                            hostCtx = createDisplayContext(disp)
+                            wm = hostCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                        }
+                    } catch (_: Exception) {
+                        wm = null
+                        hostCtx = this
+                    }
+                }
+                if (wm == null) wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                val box = (36f * d).toInt().coerceAtLeast(48)
+                @Suppress("DEPRECATION")
+                val lp = WindowManager.LayoutParams(
+                    box,
+                    box,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.LEFT
+                    x = px
+                    y = py
+                }
+                val v = CursorSprite(hostCtx)
+                v.pulse = pulse
+                val added = try {
+                    wm.addView(v, lp)
+                    true
+                } catch (_: Exception) {
+                    // Fallback to DEFAULT_DISPLAY if secondary display refuses overlay
+                    if (hostCtx !== this) {
+                        try {
+                            val fbWm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                            val fbView = CursorSprite(this).also { it.pulse = pulse }
+                            fbWm.addView(fbView, lp)
+                            wm = fbWm
+                            cursorView = fbView
+                            cursorWm = fbWm
+                            cursorLp = lp
+                            cursorDispId = did
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                    } else false
+                }
+                if (added && cursorView == null) {
+                    cursorView = v
+                    cursorWm = wm
+                    cursorLp = lp
+                    cursorDispId = did
+                }
+            } else {
+                val lp = cursorLp
+                val v = cursorView
+                val wm = cursorWm
+                if (lp != null && v != null && wm != null) {
+                    lp.x = px
+                    lp.y = py
+                    v.pulse = pulse
+                    v.invalidate()
+                    try {
+                        wm.updateViewLayout(v, lp)
+                    } catch (_: Exception) {
+                        hideCursorNow()
+                    }
+                }
+            }
+
+            main.removeCallbacks(hideCursorTask)
+            main.postDelayed(hideCursorTask, 4000)
+            if (pulse) {
+                main.removeCallbacks(clearPulseTask)
+                main.postDelayed(clearPulseTask, 220)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ DeX Touchpad Relay (Display 0)
+    /**
+     * When Samsung DeX Touchpad is open on Display 0 (phone screen), swipes and taps on Display 0
+     * move and click Samsung's native DeX mouse cursor on the external DeX monitor.
+     */
+    inner class Pad {
+        private var desc: GestureDescription.StrokeDescription? = null
+        private var curX = 0f
+        private var curY = 0f
+        private var active = false
+        private var busy = false
+        private var pendingDx = 0f
+        private var pendingDy = 0f
+        private var lastTime = 0L
+        private var dragHold = false
+        private val liftTask = Runnable { lift() }
+
+        private fun d0Size(): IntArray = Util.displaySize(this@InputService, Display.DEFAULT_DISPLAY)
+
+        fun move(dx: Float, dy: Float) {
+            if (!dx.isFinite() || !dy.isFinite()) return
+            pendingDx += dx
+            pendingDy += dy
+            main.removeCallbacks(liftTask)
+            main.postDelayed(liftTask, 450)
+            pump(false)
+        }
+
+        fun drag(down: Boolean) {
+            abort()
+            dragHold = down
+            if (down) {
+                val s = d0Size()
+                curX = s[0] / 2f
+                curY = s[1] / 2f
+                val tap = Path().apply { moveTo(curX, curY) }
+                try {
+                    dispatchGesture(
+                        GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(tap, 0, 40, false)).build(),
+                        null,
+                        main,
+                    )
+                    main.postDelayed({
+                        if (!dragHold) return@postDelayed
+                        val hold = Path().apply {
+                            moveTo(curX, curY)
+                            lineTo(curX, (curY + 1f).coerceAtMost(s[1] - 1f))
+                        }
+                        try {
+                            val s2 = GestureDescription.StrokeDescription(hold, 0, 80, true)
+                            desc = s2
+                            active = true
+                            busy = true
+                            lastTime = SystemClock.uptimeMillis()
+                            if (!dispatchGesture(GestureDescription.Builder().addStroke(s2).build(), cbPad, main)) abort()
+                        } catch (_: Exception) {
+                            abort()
+                        }
+                    }, 100)
+                } catch (_: Exception) {
+                    abort()
+                }
+            }
+        }
+
+        fun click(button: String) {
+            abort()
+            val s = d0Size()
+            val cx = s[0] / 2f
+            val cy = s[1] / 2f
+            try {
+                val b = GestureDescription.Builder()
+                when (button) {
+                    "middle" -> {
+                        if (!performGlobalAction(GLOBAL_ACTION_BACK)) lastError = "back refused"
+                        return
+                    }
+                    "right" -> {
+                        val p1 = Path().apply { moveTo((cx - 45f).coerceAtLeast(1f), cy) }
+                        val p2 = Path().apply { moveTo((cx + 45f).coerceAtMost(s[0] - 2f), cy) }
+                        b.addStroke(GestureDescription.StrokeDescription(p1, 0, 50))
+                        b.addStroke(GestureDescription.StrokeDescription(p2, 0, 50))
+                    }
+                    else -> {
+                        val p = Path().apply { moveTo(cx, cy) }
+                        b.addStroke(GestureDescription.StrokeDescription(p, 0, 45))
+                    }
+                }
+                if (!dispatchGesture(b.build(), cb, main)) lastError = "padClick refused"
+            } catch (e: Exception) {
+                lastError = e.toString()
+            }
+        }
+
+        fun scroll(dy: Float, dx: Float) {
+            abort()
+            val s = d0Size()
+            val w = s[0].toFloat()
+            val h = s[1].toFloat()
+            val cx = w / 2f
+            val cy = h / 2f
+            val sy = dy.coerceIn(-h * 0.35f, h * 0.35f)
+            val sx = dx.coerceIn(-w * 0.35f, w * 0.35f)
+            if (Math.abs(sy) < 2f && Math.abs(sx) < 2f) return
+            val x1 = (cx - 45f).coerceIn(10f, w - 10f)
+            val x2 = (cx + 45f).coerceIn(10f, w - 10f)
+            val p1 = Path().apply {
+                moveTo(x1, cy)
+                lineTo((x1 + sx).coerceIn(5f, w - 5f), (cy + sy).coerceIn(5f, h - 5f))
+            }
+            val p2 = Path().apply {
+                moveTo(x2, cy)
+                lineTo((x2 + sx).coerceIn(5f, w - 5f), (cy + sy).coerceIn(5f, h - 5f))
+            }
+            try {
+                val b = GestureDescription.Builder()
+                    .addStroke(GestureDescription.StrokeDescription(p1, 0, 220))
+                    .addStroke(GestureDescription.StrokeDescription(p2, 0, 220))
+                dispatchGesture(b.build(), cb, main)
+            } catch (_: Exception) {
+            }
+        }
+
+        private fun lift() {
+            main.removeCallbacks(liftTask)
+            if (!active) return
+            dragHold = false
+            pump(true)
+        }
+
+        fun abort() {
+            main.removeCallbacks(liftTask)
+            active = false
+            busy = false
+            dragHold = false
+            desc = null
+            pendingDx = 0f
+            pendingDy = 0f
+        }
+
+        private val cbPad = object : AccessibilityService.GestureResultCallback() {
+            override fun onCompleted(g: GestureDescription?) {
+                busy = false
+                gestures++
+                if (!active) return
+                if (pendingDx != 0f || pendingDy != 0f) pump(false)
+            }
+
+            override fun onCancelled(g: GestureDescription?) {
+                abort()
+            }
+        }
+
+        private fun pump(endNow: Boolean) {
+            if (busy || Build.VERSION.SDK_INT < 26) return
+            val s = d0Size()
+            val w = s[0].toFloat()
+            val h = s[1].toFloat()
+            val margin = 60f
+            if (!active) {
+                if (endNow || (Math.abs(pendingDx) < 0.5f && Math.abs(pendingDy) < 0.5f)) return
+                curX = w / 2f
+                curY = h / 2f
+                active = true
+                desc = null
+                lastTime = SystemClock.uptimeMillis()
+            }
+            val nx = (curX + pendingDx).coerceIn(margin, (w - margin).coerceAtLeast(margin + 1f))
+            val ny = (curY + pendingDy).coerceIn(margin, (h - margin).coerceAtLeast(margin + 1f))
+            val hitEdge = nx <= margin + 1f || nx >= w - margin - 1f || ny <= margin + 1f || ny >= h - margin - 1f
+            pendingDx = 0f
+            pendingDy = 0f
+            val path = Path()
+            path.moveTo(curX, curY)
+            if (Math.abs(nx - curX) < 0.5f && Math.abs(ny - curY) < 0.5f) {
+                path.lineTo(curX, (curY + 0.5f).coerceAtMost(h - 2f))
+            } else {
+                path.lineTo(nx, ny)
+            }
+            curX = nx
+            curY = ny
+            val now = SystemClock.uptimeMillis()
+            val dur = (now - lastTime).coerceIn(16L, 120L)
+            lastTime = now
+            val cont = !endNow && !hitEdge
+            val prev = desc
+            val d = try {
+                if (prev == null) GestureDescription.StrokeDescription(path, 0, dur, true)
+                else prev.continueStroke(path, 0, dur, cont)
+            } catch (_: Exception) {
+                abort()
+                return
+            }
+            desc = if (cont) d else null
+            if (!cont) active = false
+            busy = true
+            val ok = try {
+                dispatchGesture(GestureDescription.Builder().addStroke(d).build(), cbPad, main)
+            } catch (_: Exception) {
+                false
+            }
+            if (!ok) abort()
+        }
+    }
+
+    private val pad = Pad()
+    fun padMove(dx: Float, dy: Float) = onMain { pad.move(dx, dy) }
+    fun padClick(button: String) = onMain { pad.click(button) }
+    fun padScroll(dy: Float, dx: Float) = onMain { pad.scroll(dy, dx) }
+    fun padDrag(down: Boolean) = onMain { pad.drag(down) }
 }

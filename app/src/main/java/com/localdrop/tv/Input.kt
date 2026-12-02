@@ -1,9 +1,15 @@
 package com.localdrop.tv
 
 import android.accessibilityservice.AccessibilityService
+import android.app.ActivityOptions
 import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.view.Display
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONArray
 import org.json.JSONObject
@@ -77,12 +83,20 @@ object Input {
             if (dragging) {
                 val p = cursorPx()
                 if (dragLive) svc()?.liveAdd(p) else dragPts.add(p)
+            } else if (!Cfg.dexPadMode) {
+                svc()?.showCursor(cx, cy, false)
             }
+        } else if (!dragging && !Cfg.dexPadMode) {
+            svc()?.showCursor(cx, cy, false)
         }
     }
 
     private fun doMove(dx: Double, dy: Double) {
         if (!dx.isFinite() || !dy.isFinite()) return
+        if (Cfg.dexPadMode) {
+            svc()?.padMove(dx.toFloat(), dy.toFloat())
+            return
+        }
         val s = size()
         setCursor(cx + (dx / s[0]).toFloat(), cy + (dy / s[1]).toFloat())
     }
@@ -104,6 +118,11 @@ object Input {
 
     private fun click(button: String, double: Boolean) {
         val s = svc() ?: return
+        if (Cfg.dexPadMode) {
+            s.padClick(button)
+            return
+        }
+        s.showCursor(cx, cy, true)
         val p = cursorPx()
         when (button) {
             "right" -> s.gesture(listOf(InputService.Stroke(listOf(p), 0, 650)))
@@ -118,6 +137,11 @@ object Input {
 
     private fun down() {
         val s = svc() ?: return
+        if (Cfg.dexPadMode) {
+            dragging = true
+            s.padDrag(true)
+            return
+        }
         dragging = true
         dragT0 = now()
         dragPts.clear()
@@ -130,6 +154,10 @@ object Input {
         if (!dragging) return
         dragging = false
         val s = svc() ?: return
+        if (Cfg.dexPadMode) {
+            s.padDrag(false)
+            return
+        }
         if (dragLive) {
             s.liveEnd(cursorPx())
             return
@@ -203,6 +231,10 @@ object Input {
         scrollY = 0.0
         scrollX = 0.0
         if (Math.abs(ddy) < 2 && Math.abs(ddx) < 2) return
+        if (Cfg.dexPadMode) {
+            s.padScroll(ddy, ddx)
+            return
+        }
         var x0 = p[0]
         var y0 = p[1]
         if (y0 + ddy > h - 2) y0 = h - 2 - ddy
@@ -230,6 +262,7 @@ object Input {
         val s = svc() ?: return
         val sz = size()
         val t = now()
+        if (fingers.isEmpty()) s.hideCursor()
         for (i in 0 until minOf(pts.length(), 10)) {
             val p = pts.optJSONObject(i) ?: continue
             val id = p.optString("id", "0")
@@ -345,6 +378,138 @@ object Input {
         return true
     }
 
+    // ---------------------------------------------------------------- volume / media / apps
+    fun volumeInfo(ctx: Context): IntArray {
+        return try {
+            val am = ctx.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val muted = if (Build.VERSION.SDK_INT >= 23 && am.isStreamMute(AudioManager.STREAM_MUSIC)) 1 else 0
+            intArrayOf(cur, max, muted)
+        } catch (_: Exception) {
+            intArrayOf(0, 15, 0)
+        }
+    }
+
+    fun volume(dir: String, level: Int = -1) {
+        val c = appCtx ?: return
+        try {
+            val am = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            when (dir) {
+                "up" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                "down" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                "mute" -> if (Build.VERSION.SDK_INT >= 23) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
+                }
+                "set" -> if (level >= 0) {
+                    val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, level.coerceIn(0, max), AudioManager.FLAG_SHOW_UI)
+                }
+            }
+        } catch (e: Exception) {
+            InputService.lastError = e.toString()
+        }
+    }
+
+    fun media(cmd: String) {
+        val code = when (cmd.lowercase()) {
+            "playpause", "play_pause", "mediaplaypause" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "next", "medianext" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "prev", "previous", "mediaprev", "mediaprevious" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop", "mediastop" -> KeyEvent.KEYCODE_MEDIA_STOP
+            else -> return
+        }
+        val c = appCtx ?: return
+        try {
+            val am = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        } catch (e: Exception) {
+            InputService.lastError = e.toString()
+        }
+    }
+
+    fun appsList(ctx: Context): JSONArray {
+        val out = JSONArray()
+        try {
+            val pm = ctx.packageManager
+            val q = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val list = pm.queryIntentActivities(q, 0)
+            val seen = HashSet<String>()
+            val items = ArrayList<Pair<String, String>>()
+            for (ri in list) {
+                val pkg = ri.activityInfo?.packageName ?: continue
+                if (pkg == ctx.packageName || !seen.add(pkg)) continue
+                val label = try {
+                    ri.loadLabel(pm)?.toString()?.trim()?.ifEmpty { pkg } ?: pkg
+                } catch (_: Exception) {
+                    pkg
+                }
+                items.add(label to pkg)
+            }
+            items.sortBy { it.first.lowercase() }
+            for ((label, pkg) in items) {
+                out.put(JSONObject().put("name", label).put("pkg", pkg))
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    fun launch(target0: String, displayPref: String = ""): Pair<Boolean, String> {
+        val c = appCtx ?: return false to "not_ready"
+        val target = target0.trim()
+        if (target.isEmpty()) return false to "empty"
+        val pm = c.packageManager
+        var intent: Intent? = null
+        if (target.contains("://")) {
+            intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } else {
+            intent = pm.getLaunchIntentForPackage(target)
+            if (intent == null) {
+                try {
+                    val q = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    val list = pm.queryIntentActivities(q, 0)
+                    val match = list.firstOrNull {
+                        it.activityInfo?.packageName.equals(target, true) ||
+                            it.loadLabel(pm).toString().equals(target, true)
+                    } ?: list.firstOrNull {
+                        it.loadLabel(pm).toString().contains(target, true) ||
+                            (it.activityInfo?.packageName?.contains(target, true) == true)
+                    }
+                    if (match != null) {
+                        intent = pm.getLaunchIntentForPackage(match.activityInfo.packageName)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        if (intent == null) return false to "not_found"
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        val did = when (displayPref) {
+            "phone" -> Display.DEFAULT_DISPLAY
+            "dex" -> Util.displays(c).firstOrNull { !it.isDefault }?.id ?: Display.DEFAULT_DISPLAY
+            else -> if (Screen.running) Screen.captureDisplayId else Util.resolveDisplayId(c)
+        }
+        return try {
+            if (did != Display.DEFAULT_DISPLAY && Build.VERSION.SDK_INT >= 26) {
+                try {
+                    val opts = ActivityOptions.makeBasic().setLaunchDisplayId(did).toBundle()
+                    c.startActivity(intent, opts)
+                    true to ""
+                } catch (_: Exception) {
+                    c.startActivity(intent)
+                    true to ""
+                }
+            } else {
+                c.startActivity(intent)
+                true to ""
+            }
+        } catch (e: Exception) {
+            false to (e.localizedMessage ?: "launch_failed")
+        }
+    }
+
     // ---------------------------------------------------------------- keys
     private fun mods(d: JSONObject): Set<String> {
         val a = d.optJSONArray("mods") ?: return emptySet()
@@ -354,8 +519,17 @@ object Input {
     }
 
     private fun key(k0: String, mods: Set<String>, count: Int) {
-        val s = svc() ?: return
         val k = k0.lowercase()
+        when (k) {
+            "volumeup", "volume_up" -> { repeat(count) { volume("up") }; return }
+            "volumedown", "volume_down" -> { repeat(count) { volume("down") }; return }
+            "volumemute", "volume_mute" -> { volume("mute"); return }
+            "mediaplaypause", "playpause", "play_pause" -> { media("playpause"); return }
+            "medianext" -> { media("next"); return }
+            "mediaprev", "mediaprevious" -> { media("prev"); return }
+            "mediastop" -> { media("stop"); return }
+        }
+        val s = svc() ?: return
         val ctrl = "ctrl" in mods || "control" in mods
         val alt = "alt" in mods
         val win = "win" in mods || "meta" in mods || "lwin" in mods
@@ -416,6 +590,13 @@ object Input {
             "key" -> key(d.optString("key", ""), mods(d), d.optInt("count", 1).coerceIn(1, 50))
             "touch" -> touch(d.optJSONArray("pts") ?: JSONArray())
             "global" -> globalByName(d.optString("what"))
+            "volume" -> volume(d.optString("dir", "up"), d.optInt("val", -1))
+            "media" -> media(d.optString("cmd", "playpause"))
+            "dex_pad" -> {
+                Cfg.dexPadMode = d.optBoolean("on", !Cfg.dexPadMode)
+                if (Cfg.dexPadMode) svc()?.hideCursor()
+            }
+            "launch" -> launch(d.optString("target", ""), d.optString("display", ""))
         }
     }
 }

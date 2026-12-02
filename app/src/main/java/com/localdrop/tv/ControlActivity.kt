@@ -28,6 +28,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
@@ -63,10 +64,14 @@ class ControlActivity : Activity() {
     private lateinit var warn: TextView
     private lateinit var topBar: LinearLayout
     private lateinit var bottomBar: LinearLayout
+    private lateinit var mouseBar: LinearLayout
     private lateinit var kbRow: LinearLayout
     private lateinit var kbEdit: EditText
     private lateinit var modeBtn: Button
+    private lateinit var dragBtn: Button
+    private lateinit var dexPadBtn: Button
     private lateinit var showBars: Button
+    private lateinit var volHud: TextView
 
     private var videoWs: WsClient? = null
     private var inputWs: WsClient? = null
@@ -74,11 +79,16 @@ class ControlActivity : Activity() {
     private var surface: Surface? = null
     private var useH264 = false
     private var direct = true
+    private var dragLatched = false
+    private var dexPadOn = false
     private var rtt = -1L
     private var jpegFrames = 0
     private var lastFrames = 0
     private var fps = 0
     private var hostW = 0
+    private var hostH = 0
+    private var lastLaunchName = ""
+    private val hideHud = Runnable { if (::volHud.isInitialized) volHud.visibility = View.GONE }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -243,12 +253,25 @@ class ControlActivity : Activity() {
         kbRow.visibility = View.GONE
         bottom.addView(kbRow)
 
+        mouseBar = bar()
+        val mRow = Ui.hbox(this)
+        tool(mRow, getString(R.string.ctl_mouse_left)) { send(JSONObject().put("action", "click").put("button", "left")) }
+        dragBtn = tool(mRow, getString(R.string.ctl_mouse_drag)) { toggleDragLatch() }
+        tool(mRow, getString(R.string.ctl_mouse_right)) { send(JSONObject().put("action", "click").put("button", "right")) }
+        tool(mRow, "⬆") { send(JSONObject().put("action", "scroll").put("dy", 360.0).put("dx", 0.0)) }
+        tool(mRow, "⬇") { send(JSONObject().put("action", "scroll").put("dy", -360.0).put("dx", 0.0)) }
+        dexPadBtn = tool(mRow, getString(R.string.ctl_mouse_dexpad)) { toggleDexPad() }
+        mouseBar.addView(scrollRow(mRow), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        bottom.addView(mouseBar)
+
         bottomBar = bar()
         val row = Ui.hbox(this)
         tool(row, "\u25C1") { global("back") }
         tool(row, "\u25CB") { global("home") }
         tool(row, "\u25A2") { global("recents") }
         tool(row, "\uD83D\uDD14") { global("notifications") }
+        tool(row, getString(R.string.ctl_volume)) { volumeDialog() }
+        tool(row, getString(R.string.ctl_apps)) { appsDialog() }
         tool(row, "\u2328") { showKeyboard(true) }
         tool(row, "\uD83D\uDCE4") { pickFiles() }
         tool(row, getString(R.string.ctl_shortcuts)) { shortcuts() }
@@ -257,6 +280,12 @@ class ControlActivity : Activity() {
         bottomBar.addView(scrollRow(row), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         bottom.addView(bottomBar)
         root.addView(bottom, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+
+        volHud = Ui.text(this, "", 15f, Color.WHITE, true)
+        volHud.background = Ui.round(Color.argb(210, 15, 29, 43), Ui.dp(this, 18).toFloat(), 1, Ui.ACCENT)
+        volHud.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8))
+        volHud.visibility = View.GONE
+        root.addView(volHud, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
 
         showBars = Button(this)
         showBars.text = "\u25B4"
@@ -275,17 +304,63 @@ class ControlActivity : Activity() {
     private fun setBars(show: Boolean) {
         topBar.visibility = if (show) View.VISIBLE else View.GONE
         bottomBar.visibility = if (show) View.VISIBLE else View.GONE
+        mouseBar.visibility = if (show && !direct) View.VISIBLE else View.GONE
         if (!show) kbRow.visibility = View.GONE
         showBars.visibility = if (show) View.GONE else View.VISIBLE
     }
 
     private fun setMode(d: Boolean) {
+        if (d && dragLatched) toggleDragLatch()
         direct = d
         Cfg.directTouch = d
         modeBtn.text = getString(if (d) R.string.ctl_mode_touch else R.string.ctl_mode_mouse)
         cursor.show = !d
         cursor.invalidate()
+        if (::mouseBar.isInitialized) mouseBar.visibility = if (!d && bottomBar.visibility == View.VISIBLE) View.VISIBLE else View.GONE
+        if (::dexPadBtn.isInitialized) dexPadBtn.visibility = if (host.platform == "android") View.VISIBLE else View.GONE
         videoWs?.send(if (d) "c0" else "c1")
+    }
+
+    private fun toggleDragLatch() {
+        dragLatched = !dragLatched
+        dragBtn.text = getString(if (dragLatched) R.string.ctl_mouse_drag_on else R.string.ctl_mouse_drag)
+        dragBtn.background = Ui.round(if (dragLatched) Ui.ACCENT else Ui.CARD2, Ui.dp(this, 9).toFloat())
+        send(JSONObject().put("action", if (dragLatched) "down" else "up").put("button", "left"))
+    }
+
+    private fun toggleDexPad() {
+        dexPadOn = !dexPadOn
+        dexPadBtn.background = Ui.round(if (dexPadOn) Ui.ACCENT else Ui.CARD2, Ui.dp(this, 9).toFloat())
+        send(JSONObject().put("action", "dex_pad").put("on", dexPadOn))
+        showVolHud(if (dexPadOn) "ماوس DeX مفعّل (افتح لوحة اللمس على الهاتف)" else "ماوس عادي")
+    }
+
+    private fun showVolHud(txt: String) {
+        Ui.main.post {
+            if (!::volHud.isInitialized) return@post
+            volHud.text = txt
+            volHud.visibility = View.VISIBLE
+            Ui.main.removeCallbacks(hideHud)
+            Ui.main.postDelayed(hideHud, 1000)
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (Cfg.remoteVolumeKeys && host.platform == "android") {
+            when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    send(JSONObject().put("action", "volume").put("dir", "up"))
+                    showVolHud(getString(R.string.ctl_vol_up))
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    send(JSONObject().put("action", "volume").put("dir", "down"))
+                    showVolHud(getString(R.string.ctl_vol_down))
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     private fun applyTransform() {
@@ -325,7 +400,11 @@ class ControlActivity : Activity() {
         }
         host = p
         hostW = p.sw
-        Ui.main.post { warn.visibility = if (p.platform == "android" && !p.input) View.VISIBLE else View.GONE }
+        hostH = p.sh
+        Ui.main.post {
+            warn.visibility = if (p.platform == "android" && !p.input) View.VISIBLE else View.GONE
+            if (::dexPadBtn.isInitialized) dexPadBtn.visibility = if (p.platform == "android") View.VISIBLE else View.GONE
+        }
         if (!Net.checkAccess(host)) {
             Ui.main.post { askPassword() }
             return
@@ -348,6 +427,7 @@ class ControlActivity : Activity() {
             bg.execute {
                 Net.ping(host.ip, host.port, 2000)?.let { p ->
                     hostW = p.sw
+                    hostH = p.sh
                     Ui.main.post { warn.visibility = if (p.platform == "android" && !p.input) View.VISIBLE else View.GONE }
                 }
             }
@@ -377,8 +457,10 @@ class ControlActivity : Activity() {
         inputWs?.close()
         val ws = WsClient(host, "/api/remote/ws?" + q(),
             onText = { t ->
-                if (t.startsWith("P")) {
-                    t.substring(1).trim().toLongOrNull()?.let { rtt = SystemClock.elapsedRealtime() - it }
+                when {
+                    t.startsWith("P") -> t.substring(1).trim().toLongOrNull()?.let { rtt = SystemClock.elapsedRealtime() - it }
+                    t == "L1" -> Ui.toast(this, getString(R.string.ctl_apps_launched, lastLaunchName.ifEmpty { "OK" }))
+                    t.startsWith("L0") -> Ui.toast(this, getString(R.string.ctl_apps_failed, t.drop(2).trim()))
                 }
             },
             onBinary = {},
@@ -536,23 +618,229 @@ class ControlActivity : Activity() {
         }
     }
 
+    private fun volumeDialog() {
+        val box = Ui.vbox(this, 14)
+        box.setBackgroundColor(Ui.BG)
+        box.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        val r1 = Ui.hbox(this)
+        r1.addView(Ui.weight(Ui.button(this, getString(R.string.ctl_vol_down), Ui.CARD2) {
+            send(JSONObject().put("action", "volume").put("dir", "down"))
+        }))
+        r1.addView(Ui.weight(Ui.button(this, getString(R.string.ctl_vol_mute), Ui.CARD2) {
+            send(JSONObject().put("action", "volume").put("dir", "mute"))
+        }))
+        r1.addView(Ui.weight(Ui.button(this, getString(R.string.ctl_vol_up), Ui.ACCENT) {
+            send(JSONObject().put("action", "volume").put("dir", "up"))
+        }))
+        box.addView(r1)
+
+        val r2 = Ui.hbox(this)
+        r2.addView(Ui.weight(Ui.button(this, getString(R.string.ctl_media_prev), Ui.CARD2) {
+            send(JSONObject().put("action", "media").put("cmd", "prev"))
+        }))
+        r2.addView(Ui.weight(Ui.button(this, getString(R.string.ctl_media_play), Ui.CARD2) {
+            send(JSONObject().put("action", "media").put("cmd", "playpause"))
+        }))
+        r2.addView(Ui.weight(Ui.button(this, getString(R.string.ctl_media_next), Ui.CARD2) {
+            send(JSONObject().put("action", "media").put("cmd", "next"))
+        }))
+        box.addView(r2)
+
+        box.addView(Ui.divider(this))
+        box.addView(Ui.switchRow(this, getString(R.string.set_vol_keys), getString(R.string.set_vol_keys_sub), Cfg.remoteVolumeKeys) {
+            Cfg.remoteVolumeKeys = it
+        })
+
+        AlertDialog.Builder(this)
+            .setTitle(R.string.ctl_vol_title)
+            .setView(box)
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun loadCustomApps(): MutableList<Pair<String, String>> {
+        val out = ArrayList<Pair<String, String>>()
+        try {
+            val a = JSONArray(Cfg.customApps)
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                val n = o.optString("name", "").trim()
+                val t = o.optString("target", "").trim()
+                if (n.isNotEmpty() && t.isNotEmpty()) out.add(n to t)
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    private fun saveCustomApps(list: List<Pair<String, String>>) {
+        val a = JSONArray()
+        for ((n, t) in list) a.put(JSONObject().put("name", n).put("target", t))
+        Cfg.customApps = a.toString()
+    }
+
+    private fun launchAppTarget(name: String, target: String) {
+        lastLaunchName = name
+        send(JSONObject().put("action", "launch").put("target", target))
+    }
+
+    private fun appsDialog() {
+        val box = Ui.vbox(this, 12)
+        box.setBackgroundColor(Ui.BG)
+        box.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        val search = Ui.inputField(this, getString(R.string.ctl_apps_search), "", false, true)
+        box.addView(search)
+        val addBtn = Ui.button(this, getString(R.string.ctl_apps_add), Ui.ACCENT) {}
+        box.addView(Ui.full(addBtn, 2))
+        val sv = ScrollView(this)
+        val listCol = Ui.vbox(this)
+        listCol.addView(Ui.text(this, getString(R.string.ctl_apps_loading), 13f, Ui.MUTED))
+        sv.addView(listCol)
+        box.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 340)))
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(getString(R.string.ctl_apps_title, host.name))
+            .setView(box)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+
+        var remoteApps = emptyList<Pair<String, String>>()
+
+        fun renderList(q: String) {
+            listCol.removeAllViews()
+            val query = q.trim().lowercase()
+            val custom = loadCustomApps()
+            for ((idx, pair) in custom.withIndex()) {
+                if (query.isNotEmpty() && !pair.first.lowercase().contains(query) && !pair.second.lowercase().contains(query)) continue
+                val row = Ui.hbox(this)
+                row.background = Ui.round(Ui.CARD, Ui.dp(this, 10).toFloat(), 1, Ui.ACCENT)
+                row.setPadding(Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 6))
+                val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                lp.setMargins(0, Ui.dp(this, 3), 0, Ui.dp(this, 3))
+                row.layoutParams = lp
+                val lbl = Ui.vbox(this)
+                lbl.addView(Ui.text(this, "\u2B50 ${pair.first}", 14f, Ui.TEXT, true))
+                lbl.addView(Ui.text(this, pair.second, 11f, Ui.MUTED))
+                row.addView(lbl, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(Ui.button(this, "\u2715", Ui.CARD2) {
+                    val m = loadCustomApps()
+                    if (idx < m.size) m.removeAt(idx)
+                    saveCustomApps(m)
+                    renderList(search.text.toString())
+                })
+                row.setOnClickListener {
+                    launchAppTarget(pair.first, pair.second)
+                    dlg.dismiss()
+                }
+                listCol.addView(row)
+            }
+            for (pair in remoteApps) {
+                if (query.isNotEmpty() && !pair.first.lowercase().contains(query) && !pair.second.lowercase().contains(query)) continue
+                val row = Ui.hbox(this)
+                row.background = Ui.round(Ui.CARD, Ui.dp(this, 10).toFloat(), 1, Ui.BORDER)
+                row.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8))
+                val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                lp.setMargins(0, Ui.dp(this, 3), 0, Ui.dp(this, 3))
+                row.layoutParams = lp
+                val lbl = Ui.vbox(this)
+                lbl.addView(Ui.text(this, pair.first, 14f, Ui.TEXT, true))
+                lbl.addView(Ui.text(this, pair.second, 11f, Ui.MUTED))
+                row.addView(lbl, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.setOnClickListener {
+                    launchAppTarget(pair.first, pair.second)
+                    dlg.dismiss()
+                }
+                listCol.addView(row)
+            }
+        }
+
+        addBtn.setOnClickListener {
+            val form = Ui.vbox(this, 14)
+            form.setBackgroundColor(Ui.BG)
+            val eName = Ui.inputField(this, getString(R.string.ctl_apps_name_hint), "", false, true)
+            val eTarget = Ui.inputField(this, getString(R.string.ctl_apps_target_hint), "", false, true)
+            form.addView(eName)
+            form.addView(eTarget)
+            AlertDialog.Builder(this)
+                .setTitle(R.string.ctl_apps_add)
+                .setView(form)
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    val n = eName.text.toString().trim()
+                    val t = eTarget.text.toString().trim()
+                    if (n.isNotEmpty() && t.isNotEmpty()) {
+                        val m = loadCustomApps()
+                        m.add(0, n to t)
+                        saveCustomApps(m)
+                        renderList(search.text.toString())
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(e: Editable?) = renderList(e?.toString() ?: "")
+        })
+
+        renderList("")
+        bg.execute {
+            val list = ArrayList<Pair<String, String>>()
+            try {
+                val r = Net.request(host, "/api/apps", "GET", null, 4000)
+                if (r.ok) {
+                    val arr = r.json.optJSONArray("apps")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val n = o.optString("name", "")
+                            val pkg = o.optString("pkg", "")
+                            if (n.isNotEmpty() && pkg.isNotEmpty()) list.add(n to pkg)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            Ui.main.post {
+                remoteApps = list
+                renderList(search.text.toString())
+            }
+        }
+        dlg.show()
+    }
+
     private fun shortcuts() {
         val items = ArrayList<Pair<String, () -> Unit>>()
         if (host.platform == "android") {
+            items.add(getString(R.string.sc_back) to { global("back") })
+            items.add(getString(R.string.sc_home) to { global("home") })
+            items.add(getString(R.string.sc_recents) to { global("recents") })
+            items.add(getString(R.string.sc_notif) to { global("notifications") })
             items.add(getString(R.string.sc_quick) to { global("quick") })
+            items.add(getString(R.string.sc_screenshot) to { global("screenshot") })
             items.add(getString(R.string.sc_split) to { global("split") })
             items.add(getString(R.string.sc_power) to { global("power") })
             items.add(getString(R.string.sc_lock) to { global("lock") })
-            items.add(getString(R.string.sc_screenshot) to { global("screenshot") })
+            items.add(getString(R.string.ctl_vol_up) to { send(JSONObject().put("action", "volume").put("dir", "up")) })
+            items.add(getString(R.string.ctl_vol_down) to { send(JSONObject().put("action", "volume").put("dir", "down")) })
+            items.add(getString(R.string.ctl_vol_mute) to { send(JSONObject().put("action", "volume").put("dir", "mute")) })
+            items.add(getString(R.string.ctl_media_play) to { send(JSONObject().put("action", "media").put("cmd", "playpause")) })
+            items.add(getString(R.string.ctl_apps) to { appsDialog() })
+            items.add(getString(R.string.sc_vol_keys_toggle) to {
+                Cfg.remoteVolumeKeys = !Cfg.remoteVolumeKeys
+                Ui.toast(this, if (Cfg.remoteVolumeKeys) "✓ أزرار الصوت تتحكم بالجهاز البعيد" else "أزرار الصوت للتحكم بهذا الهاتف")
+            })
+        } else {
+            items.add(getString(R.string.sc_alttab) to { sendKey("tab", "alt") })
+            items.add(getString(R.string.sc_esc) to { sendKey("escape") })
+            items.add(getString(R.string.sc_enter) to { sendKey("enter") })
+            items.add(getString(R.string.sc_delete) to { sendKey("delete") })
         }
-        items.add(getString(R.string.sc_alttab) to { sendKey("tab", "alt") })
         items.add(getString(R.string.sc_copy) to { sendKey("c", "ctrl") })
         items.add(getString(R.string.sc_paste) to { sendKey("v", "ctrl") })
         items.add(getString(R.string.sc_cut) to { sendKey("x", "ctrl") })
         items.add(getString(R.string.sc_selall) to { sendKey("a", "ctrl") })
-        items.add(getString(R.string.sc_esc) to { sendKey("escape") })
-        items.add(getString(R.string.sc_enter) to { sendKey("enter") })
-        items.add(getString(R.string.sc_delete) to { sendKey("delete") })
         items.add(getString(R.string.sc_rightclick) to { send(JSONObject().put("action", "click").put("button", "right")) })
         items.add(getString(R.string.sc_send_clip) to { sendClipboard(true) })
         items.add(getString(R.string.sc_send_text) to {
@@ -677,6 +965,13 @@ class ControlActivity : Activity() {
         if (ix == 0 && iy == 0) return
         accX -= ix
         accY -= iy
+        if (!direct && !dexPadOn) {
+            val sw = if (hostW > 0) hostW.toFloat() else (if (vp.cw > 0) vp.cw.toFloat() else 1920f)
+            val sh = if (hostH > 0) hostH.toFloat() else (if (vp.ch > 0) vp.ch.toFloat() else 1080f)
+            cursor.cx = (cursor.cx + ix / sw).coerceIn(0f, 1f)
+            cursor.cy = (cursor.cy + iy / sh).coerceIn(0f, 1f)
+            cursor.invalidate()
+        }
         val ws = inputWs
         if (ws == null || !ws.send("m $ix $iy")) send(JSONObject().put("action", "move").put("dx", ix).put("dy", iy))
     }
@@ -770,19 +1065,23 @@ class ControlActivity : Activity() {
                 touchLayer.removeCallbacks(longPress)
                 flushMove()
                 val dur = now - mDownT
-                val small = mTravel < Ui.dp(this, 10)
+                val small = mTravel < Ui.dp(this, 14)
                 when {
                     ev.actionMasked == MotionEvent.ACTION_CANCEL -> {
                         if (mDragging) send(JSONObject().put("action", "up").put("button", "left"))
                     }
                     mLongDone -> {}
                     mDragging -> send(JSONObject().put("action", "up").put("button", "left"))
-                    mMaxF == 1 && small && dur < 260 -> {
-                        send(JSONObject().put("action", "click").put("button", "left"))
-                        mLastTapUp = now
+                    mMaxF == 1 && small && dur < 420 -> {
+                        if (dragLatched) {
+                            toggleDragLatch()
+                        } else {
+                            send(JSONObject().put("action", "click").put("button", "left"))
+                            mLastTapUp = now
+                        }
                     }
-                    mMaxF == 2 && small && dur < 320 -> send(JSONObject().put("action", "click").put("button", "right"))
-                    mMaxF == 3 && small && dur < 320 -> global("back")
+                    mMaxF == 2 && small && dur < 420 -> send(JSONObject().put("action", "click").put("button", "right"))
+                    mMaxF == 3 && small && dur < 420 -> global("back")
                 }
                 mDragging = false
                 mPendingDrag = false

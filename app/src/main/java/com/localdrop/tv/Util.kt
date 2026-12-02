@@ -77,6 +77,21 @@ object Cfg {
         get() = p().getBoolean("direct_touch", true)
         set(v) = p().edit().putBoolean("direct_touch", v).apply()
 
+    /** Hardware volume buttons on controller device adjust remote volume while in ControlActivity. */
+    var remoteVolumeKeys: Boolean
+        get() = p().getBoolean("remote_vol_keys", true)
+        set(v) = p().edit().putBoolean("remote_vol_keys", v).apply()
+
+    /** Relay mouse movement/clicks as relative DeX Touchpad gestures on Display 0 (Android 9 DeX helper). */
+    var dexPadMode: Boolean
+        get() = p().getBoolean("dex_pad_mode", false)
+        set(v) = p().edit().putBoolean("dex_pad_mode", v).apply()
+
+    /** Manually added custom apps/links for quick remote launching: JSON array of {name, target}. */
+    var customApps: String
+        get() = p().getString("custom_apps", "[]") ?: "[]"
+        set(v) = p().edit().putString("custom_apps", v).apply()
+
     private fun randomHex(n: Int): String {
         val r = java.security.SecureRandom()
         val b = ByteArray(n)
