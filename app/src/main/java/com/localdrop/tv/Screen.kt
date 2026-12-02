@@ -11,6 +11,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.HandlerThread
+import android.view.Display
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
@@ -31,6 +32,8 @@ object Screen {
 
     @Volatile var running = false
         private set
+    @Volatile var captureDisplayId = Display.DEFAULT_DISPLAY
+        private set
     @Volatile var realW = 0
         private set
     @Volatile var realH = 0
@@ -44,9 +47,10 @@ object Screen {
     private var seq = 0
 
     @Synchronized
-    fun start(ctx: Context, code: Int, data: Intent): Boolean {
+    fun start(ctx: Context, code: Int, data: Intent, displayId: Int = Display.DEFAULT_DISPLAY): Boolean {
         stop()
         appCtx = ctx.applicationContext
+        captureDisplayId = displayId
         val mpm = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val p = try {
             mpm.getMediaProjection(code, data)
@@ -117,7 +121,7 @@ object Screen {
 
     private fun readReal() {
         val c = appCtx ?: return
-        val s = Util.realSize(c)
+        val s = Util.displaySize(c, captureDisplayId)
         realW = s[0]
         realH = s[1]
         dpi = s[2]

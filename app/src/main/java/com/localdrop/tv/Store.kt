@@ -148,14 +148,31 @@ object Store {
         var deleted = false
     }
 
+    class ChatEntry(
+        val id: Int,
+        val ts: Long,
+        val senderCid: String,
+        val senderName: String,
+        val senderColor: String,
+        val senderIcon: String,
+        val recipientName: String,
+        val text: String,
+        val replyBody: String?,
+        val fileName: String,
+        val isHost: Boolean,
+    )
+
     private val msgs = ArrayList<Msg>()
     private var nextId = 1
+    @Volatile var msgSeq = 0
+        private set
 
     @Synchronized
     fun addMsg(sender: String, recipient: String, text: String, replyTo: Int?, file: String): JSONObject {
         val m = Msg(nextId++, System.currentTimeMillis(), sender, recipient.ifBlank { "all" }, text, replyTo, file)
         msgs.add(m)
         if (msgs.size > 2000) msgs.removeAt(0)
+        msgSeq++
         return msgJson(m)
     }
 
@@ -164,7 +181,40 @@ object Store {
         val m = msgs.firstOrNull { it.id == id } ?: return false
         if (!local && m.sender != by) return false
         m.deleted = true
+        msgSeq++
         return true
+    }
+
+    @Synchronized
+    fun chatSnapshot(): List<ChatEntry> {
+        hostDev()
+        val out = ArrayList<ChatEntry>(msgs.size)
+        for (m in msgs) {
+            if (m.deleted) continue
+            val s = devices[m.sender]
+            val r = if (m.recipient == "all") null else devices[m.recipient]
+            val rep = m.replyTo?.let { rid -> msgs.firstOrNull { it.id == rid } }
+            val repBody = rep?.let {
+                val rName = devices[it.sender]?.name ?: AR_DEVICE
+                val body = if (it.deleted) AR_DELETED else it.text.take(60)
+                "$rName: $body"
+            }
+            val fn = if (m.file.isNotEmpty() && File(folder, m.file).isFile) m.file else ""
+            out.add(ChatEntry(
+                m.id,
+                m.ts,
+                m.sender,
+                s?.name ?: if (m.sender == HOST_CID) Cfg.name else AR_DEVICE,
+                s?.color ?: "#0ea5e9",
+                s?.icon ?: if (m.sender == HOST_CID) ICON_TV else ICON_PHONE,
+                r?.name ?: AR_ALL,
+                m.text,
+                repBody,
+                fn,
+                m.sender == HOST_CID,
+            ))
+        }
+        return out
     }
 
     @Synchronized

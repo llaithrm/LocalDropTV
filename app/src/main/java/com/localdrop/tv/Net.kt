@@ -145,6 +145,10 @@ object Net {
     }
 
     fun nameOf(ctx: Context, uri: Uri): Pair<String, Long> {
+        if (uri.scheme == "file") {
+            val f = uri.path?.let { java.io.File(it) }
+            if (f != null) return f.name to f.length()
+        }
         var name = "file"
         var size = -1L
         try {

@@ -45,9 +45,21 @@
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
         <activity
-            android:name="com.journeyapps.barcodescanner.CaptureActivity"
-            android:screenOrientation="fullSensor"
-            tools:replace="android:screenOrientation" />
+            android:name=".QrScanActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|smallestScreenSize|uiMode"
+            android:exported="false" />
+
+        <activity
+            android:name=".ProjectionActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|smallestScreenSize|uiMode"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <provider
+            android:name=".LocalFileProvider"
+            android:authorities="com.localdrop.tv.files"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <service
             android:name=".ServerService"

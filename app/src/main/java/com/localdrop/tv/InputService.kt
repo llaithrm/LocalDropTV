@@ -76,8 +76,22 @@ class InputService : AccessibilityService() {
         live.abort()
     }
 
-    private fun maxX() = (Util.realSize(this)[0] - 1).coerceAtLeast(1).toFloat()
-    private fun maxY() = (Util.realSize(this)[1] - 1).coerceAtLeast(1).toFloat()
+    private fun targetDisplayId(): Int = if (Screen.running) Screen.captureDisplayId else Util.resolveDisplayId(this)
+
+    private fun newBuilder(): GestureDescription.Builder {
+        val b = GestureDescription.Builder()
+        val did = targetDisplayId()
+        if (did != android.view.Display.DEFAULT_DISPLAY && Build.VERSION.SDK_INT >= 30) {
+            try {
+                b.setDisplayId(did)
+            } catch (_: Exception) {
+            }
+        }
+        return b
+    }
+
+    private fun maxX() = (Util.displaySize(this, targetDisplayId())[0] - 1).coerceAtLeast(1).toFloat()
+    private fun maxY() = (Util.displaySize(this, targetDisplayId())[1] - 1).coerceAtLeast(1).toFloat()
 
     /** One finger: points in screen pixels, start offset and duration in ms. */
     class Stroke(val pts: List<FloatArray>, val startMs: Long, val durMs: Long)
@@ -100,7 +114,7 @@ class InputService : AccessibilityService() {
                 live.abort()
                 val mx = maxX()
                 val my = maxY()
-                val b = GestureDescription.Builder()
+                val b = newBuilder()
                 var n = 0
                 for (s in strokes) {
                     if (s.pts.isEmpty()) continue
@@ -215,7 +229,7 @@ class InputService : AccessibilityService() {
             lastEnd = pts[pts.size - 1]
             busy = true
             val ok = try {
-                dispatchGesture(GestureDescription.Builder().addStroke(d).build(), object : AccessibilityService.GestureResultCallback() {
+                dispatchGesture(newBuilder().addStroke(d).build(), object : AccessibilityService.GestureResultCallback() {
                     override fun onCompleted(g: GestureDescription?) {
                         busy = false
                         gestures++

@@ -45,7 +45,8 @@ object Input {
 
     private fun size(): IntArray {
         val c = appCtx ?: return intArrayOf(1080, 1920, 320)
-        return Util.realSize(c)
+        val did = if (Screen.running) Screen.captureDisplayId else Util.resolveDisplayId(c)
+        return Util.displaySize(c, did)
     }
 
     private fun now(): Long = SystemClock.uptimeMillis()

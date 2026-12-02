@@ -42,6 +42,8 @@ object Db {
     }
 
     private var helper: Helper? = null
+    @Volatile var seq = 0
+        private set
 
     @Synchronized
     fun init(ctx: Context) {
@@ -65,7 +67,7 @@ object Db {
         v.put("ip", ip)
         v.put("ts", System.currentTimeMillis())
         v.put("seen", if (dir == "in") 0 else 1)
-        return db().insert("items", null, v)
+        return db().insert("items", null, v).also { seq++ }
     }
 
     @Synchronized
@@ -83,7 +85,7 @@ object Db {
         v.put("ip", ip)
         v.put("ts", System.currentTimeMillis())
         v.put("seen", 1)
-        return db().insert("items", null, v)
+        return db().insert("items", null, v).also { seq++ }
     }
 
     @Synchronized
@@ -98,7 +100,7 @@ object Db {
         v.put("ts", System.currentTimeMillis())
         v.put("text", text)
         v.put("seen", if (dir == "in") 0 else 1)
-        return db().insert("items", null, v)
+        return db().insert("items", null, v).also { seq++ }
     }
 
     /** category: "all", "out" (sent), or one category name. */
@@ -177,6 +179,18 @@ object Db {
     }
 
     @Synchronized
+    fun updateFileLocation(id: Long, newName: String, newPath: String) {
+        val (cat, _) = Store.classify(newName)
+        val v = ContentValues()
+        v.put("name", newName)
+        v.put("path", newPath)
+        v.put("mime", Store.mime(newName))
+        v.put("category", cat)
+        db().update("items", v, "id=?", arrayOf(id.toString()))
+        seq++
+    }
+
+    @Synchronized
     fun delete(id: Long, deleteFile: Boolean) {
         if (deleteFile) {
             db().query("items", arrayOf("path"), "id=?", arrayOf(id.toString()), null, null, null).use {
@@ -187,5 +201,6 @@ object Db {
             }
         }
         db().delete("items", "id=?", arrayOf(id.toString()))
+        seq++
     }
 }

@@ -81,6 +81,7 @@ class Api(private val ctx: Context) {
                 .put("port", Cfg.PORT).put("studio", false).put("hotspot", "").put("platform", "android")
                 .put("screen", Screen.running).put("input", Input.available).put("h264", Screen.running)
                 .put("auth", Cfg.password.isNotEmpty()).put("sw", Screen.realW).put("sh", Screen.realH)
+                .put("display_id", Screen.captureDisplayId).put("touch_multi_display", android.os.Build.VERSION.SDK_INT >= 30)
                 .put("cid", Cfg.cid), cors = true)
             "/", "/index.html" -> return Http.bytes(r, 200, page(), "text/html; charset=utf-8")
             "/favicon.ico" -> return Http.bytes(r, 204, ByteArray(0), "image/x-icon")

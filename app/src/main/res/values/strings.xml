@@ -6,7 +6,8 @@
 
     <!-- tabs -->
     <string name="tab_devices">📡 الأجهزة</string>
-    <string name="tab_inbox">📥 المستلمات</string>
+    <string name="tab_chat">💬 المحادثة</string>
+    <string name="tab_inbox">📥 الملفات</string>
     <string name="tab_host">📺 هذا الجهاز</string>
     <string name="tab_settings">⚙️ الإعدادات</string>
 
@@ -29,6 +30,24 @@
     <string name="dev_scan_done">انتهى البحث: %d جهاز متصل</string>
     <string name="dev_not_found">لم يتم العثور على LocalDrop في %s</string>
     <string name="dev_qr_prompt">وجّه الكاميرا إلى رمز QR الظاهر في تبويب \"هذا الجهاز\" على الجهاز الآخر</string>
+    <string name="qr_torch">🔦 الفلاش</string>
+    <string name="qr_pick_image">🖼 مسح QR من صورة</string>
+    <string name="qr_retry_cam">🔄 إعادة محاولة الكاميرا</string>
+    <string name="qr_cam_unavailable">الكاميرا غير متوفرة أو بها عطل على هذا الجهاز</string>
+    <string name="qr_cam_denied">تم رفض صلاحية الكاميرا</string>
+    <string name="qr_cam_failed">تعذر تشغيل الكاميرا (%s)</string>
+    <string name="qr_fallback_hint">يمكنك اختيار لقطة شاشة أو صورة لرمز QR من الجهاز، أو إدخال عنوان IP يدوياً بدون كاميرا.</string>
+    <string name="qr_img_none">لم يتم العثور على رمز QR واضح داخل هذه الصورة</string>
+
+    <!-- chat -->
+    <string name="chat_empty">لا توجد رسائل في المحادثة بعد. اكتب رسالة أو أرفق ملفاً لإرساله إلى الأجهزة المتصلة في الشبكة.</string>
+    <string name="chat_hint">اكتب رسالة…</string>
+    <string name="chat_send">إرسال</string>
+    <string name="chat_attach">📎 ملف</string>
+    <string name="chat_target_all">الجميع (المحادثة العامة)</string>
+    <string name="chat_reply_to">رد على: %s</string>
+    <string name="chat_target_label">إرسال إلى:</string>
+    <string name="chat_open_file">عرض الملف المرفق</string>
 
     <!-- inbox -->
     <string name="cat_all">الكل</string>
@@ -46,13 +65,22 @@
     <string name="inbox_empty">لا يوجد شيء هنا بعد.</string>
     <string name="inbox_missing">الملف غير موجود (ربما حُذف)</string>
     <string name="inbox_no_app">لا يوجد تطبيق لفتح هذا الملف</string>
-    <string name="open">فتح</string>
+    <string name="open">فتح خارجي</string>
+    <string name="preview">معاينة</string>
+    <string name="move_file">نقل إلى مجلد…</string>
+    <string name="save_as">حفظ باسم…</string>
+    <string name="send_to_dev">إرسال لجهاز</string>
+    <string name="moved_ok">تم نقل الملف إلى: %s</string>
+    <string name="move_failed">تعذر نقل الملف</string>
+    <string name="no_online_devs">لا توجد أجهزة متصلة حالياً. افتح تبويب الأجهزة واضغط بحث.</string>
     <string name="copy">نسخ</string>
     <string name="copied">تم النسخ</string>
     <string name="share">مشاركة</string>
     <string name="remove_from_list">إزالة من القائمة</string>
     <string name="delete_file">حذف الملف</string>
     <string name="delete_confirm">حذف \"%s\" نهائياً من الجهاز؟</string>
+    <string name="file_info">النوع: %1$s  ·  الحجم: %2$s\nالمرسل: %3$s  ·  التاريخ: %4$s\nالمسار: %5$s</string>
+    <string name="preview_no_inline">هذا النوع لا يدعم المعاينة الداخلية، يمكنك فتحه بتطبيق خارجي أو نقله أو إرساله.</string>
 
     <!-- host -->
     <string name="host_qr_hint">امسح الرمز من تطبيق LocalDrop TV على هاتف آخر، أو بكاميرا الهاتف لفتح الواجهة في المتصفح</string>
@@ -72,22 +100,41 @@
     <string name="test_control_hint">بعد ثانية ستنزل لوحة الإشعارات وحدها ثم تعود. إن حدث ذلك فالتحكم يعمل.</string>
     <string name="diag">أوامر مستلمة: %1$d  ·  أوامر نُفذت: %2$d</string>
     <string name="diag_err">آخر خطأ: %s</string>
+    <string name="st_display">الشاشة المعروضة حالياً</string>
+    <string name="st_display_choose">تغيير الشاشة</string>
+    <string name="st_display_dex_note">ملاحظة Android 9: عند عرض شاشة DeX المنفصلة يوجّه النظام اللمس لشاشة الهاتف الأساسية، بينما عند التبديل لوضع نسخ الشاشة (Screen Mirroring) أو في Android 11+ يعمل اللمس على شاشة التلفاز مباشرة.</string>
+    <string name="disp_auto">تلقائي (شاشة النافذة الحالية)</string>
+    <string name="disp_dex">تفضيل شاشة DeX / الخارجية</string>
+    <string name="disp_phone">شاشة الهاتف الأساسية</string>
     <string name="open_settings">الإعدادات</string>
     <string name="allow">سماح</string>
     <string name="start">تشغيل</string>
     <string name="stop">إيقاف</string>
 
     <!-- settings -->
+    <string name="sec_identity">الهوية والأمان</string>
+    <string name="sec_startup">التشغيل والأتمتة</string>
+    <string name="sec_display_touch">الشاشة والتحكم</string>
+    <string name="sec_storage">التخزين والنظام</string>
     <string name="device_name">اسم هذا الجهاز في الشبكة</string>
-    <string name="password">كلمة مرور الدخول إلى هذا الجهاز (فارغة = بدون كلمة مرور)</string>
+    <string name="password">كلمة مرور الدخول (فارغة = بدون كلمة مرور)</string>
     <string name="password_hint">كلمة المرور</string>
     <string name="save">حفظ</string>
     <string name="saved">تم الحفظ</string>
     <string name="autostart">تشغيل تلقائي عند إقلاع الجهاز</string>
+    <string name="autostart_sub">يبدأ السيرفر ويفتح طلب مشاركة الشاشة تلقائياً بعد تشغيل الهاتف</string>
+    <string name="set_auto_screen">بدء مشاركة الشاشة تلقائياً عند فتح التطبيق</string>
+    <string name="set_auto_screen_sub">يطلب موافقة مشاركة الشاشة فور تشغيل التطبيق إن لم تكن نشطة</string>
+    <string name="set_target_disp">الشاشة المستهدفة للمشاركة</string>
     <string name="set_notify">إشعار عند استلام ملف أو رسالة</string>
-    <string name="set_live">اللمس الفوري (الإصبع يتحرك مباشرة على الجهاز المتحكَّم به)</string>
-    <string name="set_direct">وضع اللمس المباشر افتراضياً (بدلاً من الماوس)</string>
+    <string name="set_notify_sub">عرض تنبيه فوري عند وصول ملف أو رسالة جديدة</string>
+    <string name="set_live">اللمس الفوري</string>
+    <string name="set_live_sub">الإصبع يتحرك مباشرة أثناء السحب على الجهاز المتحكَّم به</string>
+    <string name="set_direct">وضع اللمس المباشر افتراضياً</string>
+    <string name="set_direct_sub">استخدام اللمس المباشر بدلاً من مؤشر الماوس عند فتح التحكم</string>
     <string name="set_sens">سرعة الماوس</string>
+    <string name="mode_badge_dex">وضع DeX</string>
+    <string name="mode_badge_phone">وضع الهاتف</string>
 
     <!-- control screen -->
     <string name="ctl_connecting">جارٍ الاتصال…</string>

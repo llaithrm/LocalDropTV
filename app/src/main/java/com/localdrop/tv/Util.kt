@@ -1,10 +1,14 @@
 package com.localdrop.tv
 
+import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Configuration
+import android.hardware.display.DisplayManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.DisplayMetrics
+import android.view.Display
 import android.view.WindowManager
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -35,6 +39,19 @@ object Cfg {
     var autostart: Boolean
         get() = p().getBoolean("autostart", false)
         set(v) = p().edit().putBoolean("autostart", v).apply()
+
+    /** Ask to start screen sharing automatically when opening LocalDrop TV. */
+    var autoScreen: Boolean
+        get() = p().getBoolean("auto_screen", false)
+        set(v) = p().edit().putBoolean("auto_screen", v).apply()
+
+    /**
+     * Preferred display for capture/touch:
+     * -1 = auto (follow current app display), -2 = prefer DeX/external display, 0 = phone display.
+     */
+    var targetDisplay: Int
+        get() = p().getInt("target_display", -1)
+        set(v) = p().edit().putInt("target_display", v).apply()
 
     /** One finger on the remote follows live (Android 8+); off = replayed when it lifts. */
     var liveTouch: Boolean
@@ -126,8 +143,89 @@ object Util {
         }
     }
 
-    /** Real size of the phone's own display in pixels: [width, height, dpi]. */
-    fun realSize(ctx: Context): IntArray {
+    class DisplayInfo(
+        val id: Int,
+        val name: String,
+        val width: Int,
+        val height: Int,
+        val dpi: Int,
+        val isDefault: Boolean,
+    )
+
+    /** Lists connected physical/external displays (phone + DeX/HDMI). */
+    fun displays(ctx: Context): List<DisplayInfo> {
+        val out = ArrayList<DisplayInfo>()
+        try {
+            val dm = ctx.applicationContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            for (d in dm.displays) {
+                val dn = d.name ?: ""
+                if (dn == "localdrop-tv" || dn == "localdrop-h264") continue
+                if (d.displayId != Display.DEFAULT_DISPLAY && (d.flags and Display.FLAG_PRIVATE) != 0) continue
+                val m = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                d.getRealMetrics(m)
+                if (m.widthPixels > 0 && m.heightPixels > 0) {
+                    out.add(DisplayInfo(
+                        d.displayId,
+                        d.name ?: if (d.displayId == Display.DEFAULT_DISPLAY) "Phone" else "Display ${d.displayId}",
+                        m.widthPixels,
+                        m.heightPixels,
+                        m.densityDpi.coerceAtLeast(1),
+                        d.displayId == Display.DEFAULT_DISPLAY,
+                    ))
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    /** Resolves Cfg.targetDisplay (-1 auto, -2 prefer external/DeX, >=0 specific) to an active displayId. */
+    fun resolveDisplayId(ctx: Context, fallbackId: Int = Display.DEFAULT_DISPLAY): Int {
+        val all = displays(ctx)
+        return when (val pref = Cfg.targetDisplay) {
+            -2 -> all.firstOrNull { !it.isDefault }?.id ?: Display.DEFAULT_DISPLAY
+            -1 -> if (all.any { it.id == fallbackId }) fallbackId else Display.DEFAULT_DISPLAY
+            else -> all.firstOrNull { it.id == pref }?.id ?: Display.DEFAULT_DISPLAY
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun currentDisplayId(ctx: Context): Int {
+        return try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                ctx.display?.displayId ?: Display.DEFAULT_DISPLAY
+            } else if (ctx is Activity) {
+                ctx.windowManager.defaultDisplay?.displayId ?: Display.DEFAULT_DISPLAY
+            } else {
+                val wm = ctx.applicationContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                wm.defaultDisplay?.displayId ?: Display.DEFAULT_DISPLAY
+            }
+        } catch (_: Exception) {
+            Display.DEFAULT_DISPLAY
+        }
+    }
+
+    fun isDexActive(ctx: Context): Boolean {
+        val desk = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_DESK
+        return desk || displays(ctx).any { !it.isDefault }
+    }
+
+    /** Real size of [displayId] in pixels: [width, height, dpi]. */
+    fun displaySize(ctx: Context, displayId: Int = Display.DEFAULT_DISPLAY): IntArray {
+        try {
+            val dm = ctx.applicationContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            val d = dm.getDisplay(displayId) ?: dm.getDisplay(Display.DEFAULT_DISPLAY)
+            if (d != null) {
+                val m = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                d.getRealMetrics(m)
+                if (m.widthPixels > 0 && m.heightPixels > 0) {
+                    return intArrayOf(m.widthPixels, m.heightPixels, m.densityDpi.coerceAtLeast(1))
+                }
+            }
+        } catch (_: Exception) {
+        }
         return try {
             val wm = ctx.applicationContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
             val dm = DisplayMetrics()
@@ -142,6 +240,9 @@ object Util {
             intArrayOf(1080, 1920, 320)
         }
     }
+
+    /** Real size of the phone's own display in pixels: [width, height, dpi]. */
+    fun realSize(ctx: Context): IntArray = displaySize(ctx, Display.DEFAULT_DISPLAY)
 
     fun hex(b: ByteArray): String {
         val sb = StringBuilder(b.size * 2)

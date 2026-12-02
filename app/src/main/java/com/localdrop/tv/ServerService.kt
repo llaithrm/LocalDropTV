@@ -22,6 +22,7 @@ class ServerService : Service() {
         const val ACT_STOP = "stop"
         const val EXTRA_CODE = "code"
         const val EXTRA_DATA = "data"
+        const val EXTRA_DISPLAY = "display_id"
         private const val CH = "localdrop"
 
         @Volatile var http: HttpServer? = null
@@ -54,9 +55,10 @@ class ServerService : Service() {
             }
             ACT_PROJ -> {
                 val code = intent.getIntExtra(EXTRA_CODE, 0)
+                val did = intent.getIntExtra(EXTRA_DISPLAY, android.view.Display.DEFAULT_DISPLAY)
                 @Suppress("DEPRECATION")
                 val data = intent.getParcelableExtra<Intent>(EXTRA_DATA)
-                if (data != null) Screen.start(this, code, data)
+                if (data != null) Screen.start(this, code, data, did)
             }
         }
         startServer()
