@@ -809,7 +809,7 @@ class MainActivity : Activity() {
         inboxList.addView(Ui.grid2(this, items.map { itemRow(it) }))
     }
 
-    private fun itemRow(it: Db.Item): View {
+    private fun itemRow(item: Db.Item): View {
         val card = Ui.card(this, 12)
         val row = Ui.hbox(this)
 
@@ -818,23 +818,23 @@ class MainActivity : Activity() {
         val sz = Ui.dp(this, 54)
         val iconBox = FrameLayout(this)
         iconBox.background = Ui.round(Ui.INPUT_BG, Ui.dp(this, 10).toFloat(), 1, Ui.BORDER)
-        val emoji = Ui.text(this, catIcon(it.category), 24f)
+        val emoji = Ui.text(this, catIcon(item.category), 24f)
         emoji.gravity = Gravity.CENTER
         iconBox.addView(emoji, FrameLayout.LayoutParams(sz, sz))
         iconBox.addView(iv, FrameLayout.LayoutParams(sz, sz))
         row.addView(iconBox, LinearLayout.LayoutParams(sz, sz))
-        if (it.category == "image" && it.path.isNotEmpty()) loadThumb(it.path, iv)
+        if (item.category == "image" && item.path.isNotEmpty()) loadThumb(item.path, iv)
 
         val col = Ui.vbox(this)
         col.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 4), 0)
-        val title = if (it.kind == "text") it.text.take(120) else it.name
+        val title = if (item.kind == "text") item.text.take(120) else item.name
         val t = Ui.text(this, title, 14.5f, Ui.TEXT, true)
         t.maxLines = 2
         col.addView(t)
         val meta = StringBuilder()
-        meta.append(if (it.dir == "out") "\u2192 " else "\u2190 ").append(it.sender)
-        if (it.kind == "file") meta.append("  \u00B7  ").append(Ui.size(it.size))
-        meta.append("  \u00B7  ").append(timeFmt.format(Date(it.ts)))
+        meta.append(if (item.dir == "out") "\u2192 " else "\u2190 ").append(item.sender)
+        if (item.kind == "file") meta.append("  \u00B7  ").append(Ui.size(item.size))
+        meta.append("  \u00B7  ").append(timeFmt.format(Date(item.ts)))
         col.addView(Ui.text(this, meta, 11.5f, Ui.MUTED))
         row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         card.addView(row)
@@ -842,43 +842,43 @@ class MainActivity : Activity() {
         val actions = Ui.hbox(this)
         actions.setPadding(0, Ui.dp(this, 8), 0, 0)
         val openPreview = {
-            FileOps.previewItem(this, it, bg, { found.values.toList() }, { ensureAccess(it) }, { startSaveAs(it) }, { renderInbox() })
+            FileOps.previewItem(this, item, bg, { found.values.toList() }, { ensureAccess(it) }, { startSaveAs(it) }, { renderInbox() })
         }
         actions.addView(Ui.weight(Ui.button(this, s(R.string.preview), Ui.CARD2) { openPreview() }))
-        if (it.kind == "file" && it.path.isNotEmpty() && File(it.path).isFile) {
-            val f = File(it.path)
+        if (item.kind == "file" && item.path.isNotEmpty() && File(item.path).isFile) {
+            val f = File(item.path)
             actions.addView(Ui.weight(Ui.button(this, "نقل", Ui.CARD2) {
-                FileOps.moveDialog(this, it, bg, { startSaveAs(it) }, { renderInbox() })
+                FileOps.moveDialog(this, item, bg, { startSaveAs(it) }, { renderInbox() })
             }))
             actions.addView(Ui.weight(Ui.button(this, "إرسال", Ui.CARD2) {
                 FileOps.sendFileToDevice(this, f, bg, found.values.toList()) { ensureAccess(it) }
             }))
-        } else if (it.kind == "text") {
-            actions.addView(Ui.weight(Ui.button(this, s(R.string.copy), Ui.CARD2) { FileOps.copyText(this, it.text) }))
+        } else if (item.kind == "text") {
+            actions.addView(Ui.weight(Ui.button(this, s(R.string.copy), Ui.CARD2) { FileOps.copyText(this, item.text) }))
         }
         actions.addView(Ui.button(this, "\u22EF", Ui.CARD2) {
-            FileOps.itemMenu(this, it, bg, { found.values.toList() }, { ensureAccess(it) }, { startSaveAs(it) }, { renderInbox() })
+            FileOps.itemMenu(this, item, bg, { found.values.toList() }, { ensureAccess(it) }, { startSaveAs(it) }, { renderInbox() })
         })
         card.addView(actions)
 
         card.setOnClickListener { openPreview() }
         card.setOnLongClickListener {
-            FileOps.itemMenu(this, it, bg, { found.values.toList() }, { ensureAccess(it) }, { startSaveAs(it) }, { renderInbox() })
+            FileOps.itemMenu(this, item, bg, { found.values.toList() }, { ensureAccess(it) }, { startSaveAs(it) }, { renderInbox() })
             true
         }
         return card
     }
 
-    private fun startSaveAs(it: Db.Item) {
-        val f = File(it.path)
+    private fun startSaveAs(item: Db.Item) {
+        val f = File(item.path)
         if (!f.isFile) {
             Ui.toast(this, s(R.string.inbox_missing))
             return
         }
-        pendingSaveItem = it
+        pendingSaveItem = item
         val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
-            .setType(it.mime.ifEmpty { Store.mime(f.name) })
+            .setType(item.mime.ifEmpty { Store.mime(f.name) })
             .putExtra(Intent.EXTRA_TITLE, f.name)
         try {
             @Suppress("DEPRECATION")
