@@ -21,14 +21,14 @@ import android.view.WindowManager
  * using createDisplayContext(display) + TYPE_APPLICATION_OVERLAY when SYSTEM_ALERT_WINDOW is granted,
  * falling back to InputService's Accessibility overlay on Display 0 when overlay permission is off.
  */
-object CursorOverlay {
+object HostCursorOverlay {
     private val main = Handler(Looper.getMainLooper())
     private var appCtx: Context? = null
     private var wm: WindowManager? = null
     private var view: ArrowView? = null
     private var lp: WindowManager.LayoutParams? = null
     private var attachedDisplayId = -1
-    private var autoHide = Runnable { hide() }
+    private val autoHide = Runnable { hide() }
 
     private class ArrowView(ctx: Context) : View(ctx) {
         var pressed = false

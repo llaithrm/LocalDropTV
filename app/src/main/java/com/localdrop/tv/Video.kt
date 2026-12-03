@@ -131,7 +131,7 @@ class H264Session(
         val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         var surface: android.view.Surface? = null
         var vd: android.hardware.display.VirtualDisplay? = null
-        @Volatile var feederAlive = true
+        val feederAlive = java.util.concurrent.atomic.AtomicBoolean(true)
         var feederThread: Thread? = null
         try {
             enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -143,7 +143,7 @@ class H264Session(
                 feederThread = Thread({
                     var lastSeq = -1
                     val dst = android.graphics.Rect(0, 0, w, h)
-                    while (alive && feederAlive && Screen.running && !restart) {
+                    while (alive && feederAlive.get() && Screen.running && !restart) {
                         val f = Screen.next(lastSeq, 250) ?: Screen.current() ?: continue
                         lastSeq = f.seq
                         try {
@@ -196,7 +196,7 @@ class H264Session(
         } catch (e: Exception) {
             if (alive) Thread.sleep(300)
         } finally {
-            feederAlive = false
+            feederAlive.set(false)
             try {
                 feederThread?.interrupt()
             } catch (_: Exception) {

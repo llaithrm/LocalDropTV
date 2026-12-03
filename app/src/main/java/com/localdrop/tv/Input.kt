@@ -49,7 +49,7 @@ object Input {
 
     fun init(ctx: Context) {
         appCtx = ctx.applicationContext
-        CursorOverlay.init(ctx)
+        HostCursorOverlay.init(ctx)
         RootBridge.init(ctx)
         RootBridge.onInjectionError = { err ->
             recordError(err)
@@ -67,7 +67,7 @@ object Input {
         exec.execute {
             cursorX = (cx * (st.width - 1).coerceAtLeast(1)).coerceIn(0f, (st.width - 1).coerceAtLeast(0).toFloat())
             cursorY = (cy * (st.height - 1).coerceAtLeast(1)).coerceIn(0f, (st.height - 1).coerceAtLeast(0).toFloat())
-            CursorOverlay.hide()
+            HostCursorOverlay.hide()
         }
     }
 
@@ -162,18 +162,18 @@ object Input {
         updateNormalizedCursor(px, py, st)
         if (dragging) {
             if (rootInjectMouse("move", cursorX, cursorY, st.displayId)) {
-                CursorOverlay.show(st.displayId, cursorX, cursorY, true)
+                HostCursorOverlay.show(st.displayId, cursorX, cursorY, true)
                 return
             }
             val p = floatArrayOf(cursorX, cursorY)
             if (dragLive) svc()?.liveAdd(p) else dragPts.add(p)
         } else if (!Cfg.dexPadMode) {
             if (rootInjectMouse("hover", cursorX, cursorY, st.displayId)) {
-                CursorOverlay.show(st.displayId, cursorX, cursorY, false)
+                HostCursorOverlay.show(st.displayId, cursorX, cursorY, false)
                 return
             }
             if (st.displayId == Display.DEFAULT_DISPLAY || Build.VERSION.SDK_INT >= 30) {
-                CursorOverlay.show(st.displayId, cursorX, cursorY, false)
+                HostCursorOverlay.show(st.displayId, cursorX, cursorY, false)
             }
         }
     }
@@ -192,7 +192,7 @@ object Input {
 
         if (dragging) {
             if (rootInjectMouse("move", cursorX, cursorY, st.displayId)) {
-                CursorOverlay.show(st.displayId, cursorX, cursorY, true)
+                HostCursorOverlay.show(st.displayId, cursorX, cursorY, true)
                 return
             }
             val p = floatArrayOf(cursorX, cursorY)
@@ -201,10 +201,10 @@ object Input {
         }
 
         if (rootInjectMouse("hover", cursorX, cursorY, st.displayId)) {
-            CursorOverlay.show(st.displayId, cursorX, cursorY, false)
+            HostCursorOverlay.show(st.displayId, cursorX, cursorY, false)
             return
         }
-        CursorOverlay.show(st.displayId, cursorX, cursorY, false)
+        HostCursorOverlay.show(st.displayId, cursorX, cursorY, false)
     }
 
     // ---------------------------------------------------------------- mouse buttons
@@ -219,7 +219,7 @@ object Input {
             svc()?.padClick(button)
             return
         }
-        CursorOverlay.show(st.displayId, cursorX, cursorY, true)
+        HostCursorOverlay.show(st.displayId, cursorX, cursorY, true)
 
         if (button == "middle") {
             if (rootInjectKey(KeyEvent.KEYCODE_BACK, 0, st.displayId)) return
@@ -268,7 +268,7 @@ object Input {
         dragT0 = now()
         dragPts.clear()
         if (rootInjectMouse("down", cursorX, cursorY, st.displayId)) {
-            CursorOverlay.show(st.displayId, cursorX, cursorY, true)
+            HostCursorOverlay.show(st.displayId, cursorX, cursorY, true)
             return
         }
         val s = svc() ?: run {
@@ -289,7 +289,7 @@ object Input {
             return
         }
         if (rootInjectMouse("up", cursorX, cursorY, st.displayId)) {
-            CursorOverlay.show(st.displayId, cursorX, cursorY, false)
+            HostCursorOverlay.show(st.displayId, cursorX, cursorY, false)
             return
         }
         val s = svc() ?: return
@@ -390,7 +390,7 @@ object Input {
         }
         val phase = d.optString("phase", "tap")
         updateNormalizedCursor(target[0], target[1], st)
-        CursorOverlay.hide()
+        HostCursorOverlay.hide()
 
         if (rootInjectTouch(phase, target[0], target[1], st.displayId)) return
 
@@ -426,7 +426,7 @@ object Input {
     private fun touch(pts: JSONArray) {
         val stState = activeState()
         val t = now()
-        if (fingers.isEmpty()) CursorOverlay.hide()
+        if (fingers.isEmpty()) HostCursorOverlay.hide()
 
         // Prefer root injection for single-finger touch when RootBridge is active (works cleanly on BOTH Display 0 and DeX Display 1!)
         if (Cfg.useRoot && (RootBridge.alive || stState.displayId != 0) && pts.length() >= 1) {
@@ -824,7 +824,7 @@ object Input {
             "media" -> media(d.optString("cmd", "playpause"))
             "dex_pad" -> {
                 Cfg.dexPadMode = d.optBoolean("on", !Cfg.dexPadMode)
-                if (Cfg.dexPadMode) CursorOverlay.hide()
+                if (Cfg.dexPadMode) HostCursorOverlay.hide()
             }
             "launch", "open_app" -> {
                 val pkg = d.optString("package", d.optString("target", ""))
