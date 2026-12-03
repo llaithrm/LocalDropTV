@@ -31,7 +31,7 @@ object HostCursorOverlay {
     private val autoHide = Runnable { hide() }
 
     private class ArrowView(ctx: Context) : View(ctx) {
-        var pressed = false
+        var activePress = false
             set(v) {
                 if (field != v) {
                     field = v
@@ -53,7 +53,7 @@ object HostCursorOverlay {
         }
 
         override fun onDraw(c: Canvas) {
-            if (pressed) c.drawCircle(5f, 5f, 10f, pRing)
+            if (activePress) c.drawCircle(5f, 5f, 10f, pRing)
             c.drawPath(path, pFill)
             c.drawPath(path, pStroke)
         }
@@ -108,7 +108,7 @@ object HostCursorOverlay {
                 }
                 val v = view ?: return@post
                 val p = lp ?: return@post
-                v.pressed = pressed
+                v.activePress = pressed
                 p.x = pxX.toInt()
                 p.y = pxY.toInt()
                 wm?.updateViewLayout(v, p)
