@@ -17,16 +17,38 @@ import java.util.Collections
 
 /** Settings kept on the phone. */
 object Cfg {
-    const val PORT = 8765
-    const val VERSION = "1.0.0-android"
+    const val DEFAULT_PORT = 8765
+    const val VERSION = "2.0.0-studio"
+
+    const val MODE_AUTO = "auto"
+    const val MODE_PHONE = "phone"
+    const val MODE_DEX = "dex"
+
+    const val INPUT_MOUSE = "mouse"
+    const val INPUT_TOUCH = "touch"
+
+    @Volatile var activePort: Int = DEFAULT_PORT
+    @Volatile var lastError: String = ""
+
+    /** Live bound HTTP/WS port (updates automatically if requested port was busy). */
+    val PORT: Int get() = activePort
 
     private var prefs: SharedPreferences? = null
 
     fun init(ctx: Context) {
         if (prefs == null) prefs = ctx.applicationContext.getSharedPreferences("localdrop", Context.MODE_PRIVATE)
+        if (activePort == DEFAULT_PORT && port != DEFAULT_PORT) activePort = port
     }
 
     private fun p(): SharedPreferences = prefs ?: throw IllegalStateException("Cfg.init not called")
+
+    var serverEnabled: Boolean
+        get() = p().getBoolean("server_enabled", true)
+        set(v) = p().edit().putBoolean("server_enabled", v).apply()
+
+    var port: Int
+        get() = p().getInt("server_port", DEFAULT_PORT).coerceIn(1024, 65535)
+        set(v) = p().edit().putInt("server_port", v.coerceIn(1024, 65535)).apply()
 
     var name: String
         get() = p().getString("name", null)?.takeIf { it.isNotBlank() } ?: ("TV " + Build.MODEL)
@@ -37,8 +59,12 @@ object Cfg {
         set(v) = p().edit().putString("password", v).apply()
 
     var autostart: Boolean
-        get() = p().getBoolean("autostart", false)
+        get() = p().getBoolean("autostart", true)
         set(v) = p().edit().putBoolean("autostart", v).apply()
+
+    var autoStartOnLaunch: Boolean
+        get() = p().getBoolean("auto_start_launch", true)
+        set(v) = p().edit().putBoolean("auto_start_launch", v).apply()
 
     /** Ask to start screen sharing automatically when opening LocalDrop TV. */
     var autoScreen: Boolean
@@ -46,12 +72,78 @@ object Cfg {
         set(v) = p().edit().putBoolean("auto_screen", v).apply()
 
     /**
+     * Display routing mode: "auto" | "phone" | "dex"
+     * Synced with targetDisplay (-1 = auto, 0 = phone, -2 = prefer DeX).
+     */
+    var controlMode: String
+        get() {
+            val saved = p().getString("control_mode", null)
+            if (saved == MODE_AUTO || saved == MODE_PHONE || saved == MODE_DEX) return saved
+            return when (targetDisplay) {
+                0 -> MODE_PHONE
+                -2 -> MODE_DEX
+                else -> MODE_AUTO
+            }
+        }
+        set(v) {
+            val clean = when (v.lowercase()) {
+                MODE_PHONE -> MODE_PHONE
+                MODE_DEX -> MODE_DEX
+                else -> MODE_AUTO
+            }
+            p().edit()
+                .putString("control_mode", clean)
+                .putInt("target_display", when (clean) {
+                    MODE_PHONE -> 0
+                    MODE_DEX -> -2
+                    else -> -1
+                })
+                .apply()
+        }
+
+    /**
      * Preferred display for capture/touch:
-     * -1 = auto (follow current app display), -2 = prefer DeX/external display, 0 = phone display.
+     * -1 = auto (follow DeX if active), -2 = force DeX/external display, 0 = force phone display.
      */
     var targetDisplay: Int
         get() = p().getInt("target_display", -1)
         set(v) = p().edit().putInt("target_display", v).apply()
+
+    /** Default controller input mode: "mouse" or "touch". */
+    var defaultInputMode: String
+        get() {
+            val saved = p().getString("default_input_mode", null)
+            if (saved == INPUT_MOUSE || saved == INPUT_TOUCH) return saved
+            return if (directTouch) INPUT_TOUCH else INPUT_MOUSE
+        }
+        set(v) {
+            val clean = if (v.equals(INPUT_MOUSE, true)) INPUT_MOUSE else INPUT_TOUCH
+            p().edit()
+                .putString("default_input_mode", clean)
+                .putBoolean("direct_touch", clean == INPUT_TOUCH)
+                .apply()
+        }
+
+    /** Show full-screen QR code when launching the app. */
+    var showQrOnLaunch: Boolean
+        get() = p().getBoolean("show_qr_launch", true)
+        set(v) = p().edit().putBoolean("show_qr_launch", v).apply()
+
+    var firstLaunchDone: Boolean
+        get() = p().getBoolean("first_launch_done", false)
+        set(v) = p().edit().putBoolean("first_launch_done", v).apply()
+
+    var keepScreenOn: Boolean
+        get() = p().getBoolean("keep_screen_on", true)
+        set(v) = p().edit().putBoolean("keep_screen_on", v).apply()
+
+    var watchdogEnabled: Boolean
+        get() = p().getBoolean("watchdog_enabled", true)
+        set(v) = p().edit().putBoolean("watchdog_enabled", v).apply()
+
+    var useRoot: Boolean
+        get() = p().getBoolean("use_root", true)
+        set(v) = p().edit().putBoolean("use_root", v).apply()
 
     /** One finger on the remote follows live (Android 8+); off = replayed when it lifts. */
     var liveTouch: Boolean
@@ -62,10 +154,29 @@ object Cfg {
         get() = p().getBoolean("notify", true)
         set(v) = p().edit().putBoolean("notify", v).apply()
 
-    /** Stream quality when controlling another device: 0 fast, 1 balanced, 2 sharp. */
+    /** Stream quality: 0 = Low, 1 = Medium, 2 = High. */
     var quality: Int
-        get() = p().getInt("quality", 1)
+        get() = p().getInt("quality", 1).coerceIn(0, 2)
         set(v) = p().edit().putInt("quality", v.coerceIn(0, 2)).apply()
+
+    fun qualityName(): String = when (quality) {
+        0 -> "low"
+        2 -> "high"
+        else -> "medium"
+    }
+
+    fun setQualityByName(q: String) {
+        quality = when (q.lowercase()) {
+            "low", "0", "fast" -> 0
+            "high", "2", "sharp" -> 2
+            else -> 1
+        }
+    }
+
+    fun streamMaxW(): Int = when (quality) { 0 -> 640; 2 -> 1920; else -> 1280 }
+    fun streamFps(): Int = when (quality) { 0 -> 15; 2 -> 30; else -> 25 }
+    fun streamJpegQ(): Int = when (quality) { 0 -> 45; 2 -> 85; else -> 68 }
+    fun streamBitrate(): Int = when (quality) { 0 -> 1_500_000; 2 -> 8_000_000; else -> 4_000_000 }
 
     /** Mouse (touchpad) speed. */
     var sens: Float
@@ -165,21 +276,40 @@ object Util {
         val height: Int,
         val dpi: Int,
         val isDefault: Boolean,
+        val layerStack: Int = id,
+        val valid: Boolean = true,
     )
 
-    /** Lists connected physical/external displays (phone + DeX/HDMI). */
+    fun displayLayerStack(d: Display): Int {
+        return try {
+            val diCls = Class.forName("android.view.DisplayInfo")
+            val di = diCls.getDeclaredConstructor().newInstance()
+            val m = Display::class.java.getMethod("getDisplayInfo", diCls)
+            val ok = m.invoke(d, di) as? Boolean ?: false
+            if (ok) diCls.getField("layerStack").getInt(di) else d.displayId
+        } catch (_: Exception) {
+            d.displayId
+        }
+    }
+
+    /** Lists connected valid displays (Phone display 0 + DeX/HDMI secondary display). */
     fun displays(ctx: Context): List<DisplayInfo> {
         val out = ArrayList<DisplayInfo>()
         try {
             val dm = ctx.applicationContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
             for (d in dm.displays) {
+                if (!d.isValid) continue
                 val dn = d.name ?: ""
-                if (dn == "localdrop-tv" || dn == "localdrop-h264") continue
+                if (dn.startsWith("localdrop", ignoreCase = true) || dn == "LocalDropCap") continue
                 if (d.displayId != Display.DEFAULT_DISPLAY && (d.flags and Display.FLAG_PRIVATE) != 0) continue
+                if (d.displayId != Display.DEFAULT_DISPLAY && d.state == Display.STATE_OFF) continue
                 val m = DisplayMetrics()
                 @Suppress("DEPRECATION")
                 d.getRealMetrics(m)
                 if (m.widthPixels > 0 && m.heightPixels > 0) {
+                    @Suppress("DEPRECATION")
+                    val rot = try { d.rotation } catch (_: Exception) { 0 }
+                    val ls = displayLayerStack(d)
                     out.add(DisplayInfo(
                         d.displayId,
                         d.name ?: if (d.displayId == Display.DEFAULT_DISPLAY) "Phone" else "Display ${d.displayId}",
@@ -187,7 +317,10 @@ object Util {
                         m.heightPixels,
                         m.densityDpi.coerceAtLeast(1),
                         d.displayId == Display.DEFAULT_DISPLAY,
+                        layerStack = ls,
+                        valid = d.isValid,
                     ))
+                    val unused = rot
                 }
             }
         } catch (_: Exception) {
@@ -195,13 +328,24 @@ object Util {
         return out
     }
 
-    /** Resolves Cfg.targetDisplay (-1 auto, -2 prefer external/DeX, >=0 specific) to an active displayId. */
-    fun resolveDisplayId(ctx: Context, fallbackId: Int = Display.DEFAULT_DISPLAY): Int {
+    fun externalDisplay(ctx: Context): DisplayInfo? {
         val all = displays(ctx)
-        return when (val pref = Cfg.targetDisplay) {
-            -2 -> all.firstOrNull { !it.isDefault }?.id ?: Display.DEFAULT_DISPLAY
-            -1 -> if (all.any { it.id == fallbackId }) fallbackId else Display.DEFAULT_DISPLAY
-            else -> all.firstOrNull { it.id == pref }?.id ?: Display.DEFAULT_DISPLAY
+        return all.firstOrNull { it.id == 1 } ?: all.firstOrNull { !it.isDefault }
+    }
+
+    /**
+     * Resolves active display per Part 1 & Settings Control Mode:
+     * - Force Phone: Display 0
+     * - Force DeX: external/DeX display if connected, else Display 0
+     * - Auto: if valid external display (Display 1+) exists -> ActiveDisplay = its ID, else 0
+     */
+    fun resolveDisplayId(ctx: Context, @Suppress("UNUSED_PARAMETER") fallbackId: Int = Display.DEFAULT_DISPLAY): Int {
+        val all = displays(ctx)
+        val ext = all.firstOrNull { it.id == 1 } ?: all.firstOrNull { !it.isDefault }
+        return when (Cfg.controlMode) {
+            Cfg.MODE_PHONE -> Display.DEFAULT_DISPLAY
+            Cfg.MODE_DEX -> ext?.id ?: Display.DEFAULT_DISPLAY
+            else -> ext?.id ?: Display.DEFAULT_DISPLAY
         }
     }
 

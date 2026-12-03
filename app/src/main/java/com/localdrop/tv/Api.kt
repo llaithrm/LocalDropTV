@@ -9,9 +9,11 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.OutputStream
 import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
@@ -20,10 +22,29 @@ import kotlin.concurrent.withLock
 import kotlin.random.Random
 
 /**
- * The same HTTP API as LocalDrop Pro on Windows (studio_server.py, port 8765),
- * so the same localdrop.html page works against this phone.
+ * HTTP + WebSocket API for LocalDrop TV Studio.
+ * All control & Studio commands dispatch through CommandRouter targeting DisplayController.state.
  */
 class Api(private val ctx: Context) {
+    companion object {
+        class WsClient(val out: OutputStream, val lock: Any)
+        private val wsClients = CopyOnWriteArrayList<WsClient>()
+
+        fun clientCount(): Int = wsClients.size
+
+        fun broadcastWs(obj: JSONObject) {
+            val payload = obj.toString().toByteArray(Charsets.UTF_8)
+            for (c in wsClients) {
+                try {
+                    synchronized(c.lock) { Ws.send(c.out, payload, 1) }
+                } catch (_: Exception) {
+                    wsClients.remove(c)
+                }
+            }
+            ServerService.wsClientsCount = wsClients.size
+        }
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private var pageCache: ByteArray? = null
 
@@ -77,23 +98,34 @@ class Api(private val ctx: Context) {
         when (p) {
             "/api/ping" -> {
                 val vol = Input.volumeInfo(ctx)
+                val st = DisplayController.state
                 return Http.json(r, JSONObject()
-                    .put("app", "localdrop").put("name", Cfg.name).put("v", 4).put("ver", Cfg.VERSION)
-                    .put("pid", android.os.Process.myPid()).put("admin", false).put("mdns", Cfg.mdnsHost())
-                    .put("port", Cfg.PORT).put("studio", false).put("hotspot", "").put("platform", "android")
-                    .put("screen", Screen.running).put("input", Input.available).put("h264", Screen.running)
-                    .put("auth", Cfg.password.isNotEmpty()).put("sw", Screen.realW).put("sh", Screen.realH)
-                    .put("display_id", Screen.captureDisplayId).put("touch_multi_display", android.os.Build.VERSION.SDK_INT >= 30)
-                    .put("dex_pad", Cfg.dexPadMode).put("dex_active", Util.isDexActive(ctx))
+                    .put("app", "localdrop").put("name", Cfg.name).put("v", 5).put("ver", Cfg.VERSION)
+                    .put("pid", android.os.Process.myPid()).put("admin", RootBridge.alive).put("mdns", Cfg.mdnsHost())
+                    .put("port", Cfg.activePort).put("studio", true).put("hotspot", "").put("platform", "android")
+                    .put("screen", Screen.running).put("capture_mode", Screen.mode).put("input", Input.available).put("h264", Screen.running)
+                    .put("auth", Cfg.password.isNotEmpty()).put("sw", st.width).put("sh", st.height)
+                    .put("mode", st.mode).put("display", st.displayId).put("display_id", st.displayId)
+                    .put("width", st.width).put("height", st.height)
+                    .put("control_mode", Cfg.controlMode).put("default_input", Cfg.defaultInputMode)
+                    .put("quality", Cfg.qualityName()).put("clients", ServerService.wsClientsCount)
+                    .put("root", RootBridge.alive).put("set_display_id", RootBridge.supportsDisplayId)
+                    .put("touch_multi_display", RootBridge.supportsDisplayId || android.os.Build.VERSION.SDK_INT >= 30)
+                    .put("dex_pad", Cfg.dexPadMode).put("dex_active", st.mode == "dex")
+                    .put("error", Cfg.lastError)
                     .put("vol", vol[0]).put("vol_max", vol[1]).put("muted", vol[2] != 0)
                     .put("cid", Cfg.cid), cors = true)
             }
             "/", "/index.html" -> return Http.bytes(r, 200, page(), "text/html; charset=utf-8")
             "/favicon.ico" -> return Http.bytes(r, 204, ByteArray(0), "image/x-icon")
             "/manifest.json", "/sw.js", "/icon.svg", "/finder.html", "/api/qr" -> return Http.err(r, 404, "not found")
-            "/api/server-info" -> return Http.json(r, JSONObject().put("title", Cfg.name).put("host", Cfg.name)
-                .put("ip", Util.ip()).put("port", Cfg.PORT).put("url", "http://${Util.ip()}:${Cfg.PORT}")
-                .put("mdns", Cfg.mdnsHost()), cors = true)
+            "/api/server-info" -> {
+                val st = DisplayController.state
+                return Http.json(r, JSONObject().put("title", Cfg.name).put("host", Cfg.name)
+                    .put("ip", Util.ip()).put("port", Cfg.activePort).put("url", "http://${Util.ip()}:${Cfg.activePort}")
+                    .put("mode", st.mode).put("display", st.displayId).put("width", st.width).put("height", st.height)
+                    .put("mdns", Cfg.mdnsHost()), cors = true)
+            }
         }
         if (!authorized(r)) return Http.json(r, JSONObject().put("error", "auth_required").put("auth_required", true), 401)
 
@@ -102,17 +134,20 @@ class Api(private val ctx: Context) {
                 val ips = org.json.JSONArray()
                 for (ip in Util.ips()) ips.put(ip)
                 if (ips.length() == 0) ips.put("127.0.0.1")
-                Http.json(r, JSONObject().put("ips", ips).put("ssid", Util.ssid(ctx)).put("port", Cfg.PORT)
+                val st = DisplayController.state
+                Http.json(r, JSONObject().put("ips", ips).put("ssid", Util.ssid(ctx)).put("port", Cfg.activePort)
                     .put("local", r.isLocal).put("host", Cfg.name)
+                    .put("mode", st.mode).put("display", st.displayId).put("width", st.width).put("height", st.height)
                     .put("folder", if (r.isLocal) Store.folder.absolutePath else JSONObject.NULL)
-                    .put("mdns", Cfg.mdnsHost()).put("admin", false).put("kinds", JSONObject())
+                    .put("mdns", Cfg.mdnsHost()).put("admin", RootBridge.alive).put("kinds", JSONObject())
                     .put("ver", Cfg.VERSION).put("peer_ip", if (r.isLocal) "" else Util.ip()))
             }
             p == "/api/state" -> state(r)
             p == "/api/apps" -> Http.json(r, JSONObject()
                 .put("apps", Input.appsList(ctx))
                 .put("dex_pad", Cfg.dexPadMode)
-                .put("display_id", Screen.captureDisplayId))
+                .put("display_id", DisplayController.state.displayId)
+                .put("mode", DisplayController.state.mode))
             p == "/api/preview" -> preview(r)
             p == "/api/clipboard" -> Http.json(r, JSONObject().put("os_text", getClipboard()).put("history", Store.clipsJson()))
             p == "/api/remote/ws" -> remoteWs(r)
@@ -122,13 +157,15 @@ class Api(private val ctx: Context) {
             p == "/api/remote/screen" -> {
                 if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
                 val f = Screen.current() ?: Screen.next(-1, 1500) ?: return Http.err(r, 503, "no screen")
-                Http.bytes(r, 200, Screen.jpeg(f.bmp, r.q("q", "55").toIntOrNull() ?: 55), "image/jpeg")
+                Http.bytes(r, 200, Screen.jpeg(f, r.q("q", "55").toIntOrNull() ?: 55), "image/jpeg")
             }
             p == "/api/settings" -> Http.json(r, JSONObject().put("settings", Store.publicSettings()
                 .put("access_password", if (r.isLocal) Cfg.password else ""))
                 .put("stats", JSONObject().put("devices", Store.devicesJson().length()).put("files", Store.filesJson("", true).length()).put("messages", 0)))
-            p == "/api/admin/status" -> Http.json(r, JSONObject().put("ver", Cfg.VERSION).put("admin", false)
-                .put("mdns", Cfg.mdnsHost()).put("port", Cfg.PORT).put("studio", false).put("background", true)
+            p == "/api/admin/status" -> Http.json(r, JSONObject().put("ver", Cfg.VERSION).put("admin", RootBridge.alive)
+                .put("mdns", Cfg.mdnsHost()).put("port", Cfg.activePort).put("studio", true).put("background", true)
+                .put("clients", ServerService.wsClientsCount)
+                .put("mode", DisplayController.state.mode).put("display", DisplayController.state.displayId)
                 .put("autostart", if (Cfg.autostart) "user" else "off"))
             p == "/api/admin/hotspot" -> Http.json(r, JSONObject().put("state", "").put("supported", false))
             p == "/api/guest/list" -> Http.json(r, JSONObject().put("sessions", org.json.JSONArray()))
@@ -279,22 +316,17 @@ class Api(private val ctx: Context) {
                 }
                 Http.json(r, JSONObject().put("ok", true))
             }
-            "/api/remote/input" -> {
+            "/api/remote/input", "/api/studio/command" -> {
                 if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
                 val d = r.json()
-                if (d.optString("action") == "launch") {
-                    val (ok, err) = Input.launch(d.optString("target", ""), d.optString("display", ""))
-                    Http.json(r, JSONObject().put("ok", ok).put("error", err))
-                } else {
-                    Input.handle(d)
-                    Http.json(r, JSONObject().put("ok", true))
-                }
+                val res = CommandRouter.onCommand(ctx, d.optString("action", ""), d)
+                Http.json(r, res.payload.put("error", res.payload.optString("err", "")))
             }
             "/api/remote/launch" -> {
                 if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
                 val d = r.json()
-                val (ok, err) = Input.launch(d.optString("target", ""), d.optString("display", ""))
-                Http.json(r, JSONObject().put("ok", ok).put("error", err))
+                val res = CommandRouter.onCommand(ctx, "open_app", d)
+                Http.json(r, res.payload.put("error", res.payload.optString("err", "")))
             }
             "/api/devices/rename" -> {
                 val d = r.json()
@@ -408,39 +440,73 @@ class Api(private val ctx: Context) {
 
     // ================================================================== remote control
     /**
-     * Text messages:  'm <dx> <dy>' relative motion | 'p <t>' ping -> 'P <t>' | '{...}' input JSON
+     * Text messages:
+     *   'm <dx> <dy>' relative motion
+     *   'p <t>'       ping -> 'P <t>'
+     *   '{...}'       JSON routed through CommandRouter (Touch/Mouse/Studio/Settings)
      */
     private fun remoteWs(r: Req) {
         if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
         if (!Ws.accept(r)) return
         val wl = Any()
-        while (true) {
-            val f = Ws.read(r.ins) ?: break
-            when (f.op) {
-                0x8 -> break
-                0x9 -> synchronized(wl) { Ws.send(r.out, f.data, 0xA) }
-                0x1 -> {
-                    val t = f.text
-                    when {
-                        t.startsWith("m ") -> {
-                            val a = t.split(" ")
-                            if (a.size >= 3) Input.moveRel(a[1].toDoubleOrNull() ?: 0.0, a[2].toDoubleOrNull() ?: 0.0)
-                        }
-                        t.startsWith("p") -> synchronized(wl) { Ws.send(r.out, ("P" + t.substring(1).take(64)).toByteArray(), 1) }
-                        t.startsWith("{") -> try {
-                            val d = JSONObject(t)
-                            if (d.optString("action") == "launch") {
-                                val (ok, err) = Input.launch(d.optString("target", ""), d.optString("display", ""))
-                                val ack = if (ok) "L1" else "L0 $err"
-                                synchronized(wl) { Ws.send(r.out, ack.toByteArray(), 1) }
-                            } else {
-                                Input.handle(d)
+        val client = WsClient(r.out, wl)
+        wsClients.add(client)
+        ServerService.wsClientsCount = wsClients.size
+        ServerService.updateNotificationNow()
+
+        // Immediately send active Display / Mode / Input state so HTML follows Server automatically
+        try {
+            val st = DisplayController.state
+            val initMsg = st.toJson()
+                .put("default_input", Cfg.defaultInputMode)
+                .put("quality", Cfg.qualityName())
+                .put("ip", Util.ip())
+                .put("port", Cfg.activePort)
+                .put("clients", wsClients.size)
+                .put("root", RootBridge.alive)
+                .put("set_display_id", RootBridge.supportsDisplayId)
+                .put("capture_mode", Screen.mode)
+                .put("screen", Screen.running)
+                .put("error", Cfg.lastError)
+            synchronized(wl) { Ws.send(r.out, initMsg.toString().toByteArray(Charsets.UTF_8), 1) }
+        } catch (_: Exception) {
+        }
+
+        try {
+            while (true) {
+                val f = Ws.read(r.ins) ?: break
+                when (f.op) {
+                    0x8 -> break
+                    0x9 -> synchronized(wl) { Ws.send(r.out, f.data, 0xA) }
+                    0x1 -> {
+                        val t = f.text
+                        when {
+                            t.startsWith("m ") -> {
+                                val a = t.split(" ")
+                                if (a.size >= 3) Input.moveRel(a[1].toDoubleOrNull() ?: 0.0, a[2].toDoubleOrNull() ?: 0.0)
                             }
-                        } catch (_: Exception) {
+                            t.startsWith("p") -> synchronized(wl) { Ws.send(r.out, ("P" + t.substring(1).take(64)).toByteArray(), 1) }
+                            t.startsWith("{") -> try {
+                                val d = JSONObject(t)
+                                val act = d.optString("action", "")
+                                val res = CommandRouter.onCommand(ctx, act, d)
+                                if (act == "launch") {
+                                    val err = res.payload.optString("err", "")
+                                    val ack = if (res.ok) "L1" else "L0 $err"
+                                    synchronized(wl) { Ws.send(r.out, ack.toByteArray(), 1) }
+                                } else if (act in setOf("open_app", "open_gallery", "play_video", "show_overlay", "hide_overlay", "media_control", "get_status", "set_quality", "set_control_mode", "show_qr", "restart_server")) {
+                                    synchronized(wl) { Ws.send(r.out, res.payload.put("type", "ack").toString().toByteArray(Charsets.UTF_8), 1) }
+                                }
+                            } catch (_: Exception) {
+                            }
                         }
                     }
                 }
             }
+        } finally {
+            wsClients.remove(client)
+            ServerService.wsClientsCount = wsClients.size
+            ServerService.updateNotificationNow()
         }
     }
 
@@ -565,11 +631,12 @@ class Api(private val ctx: Context) {
                 if (frame == null) continue
                 val gap = interval - (System.currentTimeMillis() - lastSent)
                 if (gap > 0) Thread.sleep(gap)
-                val b = frame.bmp
-                val jpg = Screen.jpeg(b, q)
+                val jpg = Screen.jpeg(frame, q)
+                val rw = frame.bmp.width
+                val rh = frame.bmp.height
                 val head = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
-                head.put(1.toByte()).putShort(b.width.toShort()).putShort(b.height.toShort()).putShort(1.toShort()).put(flags.toByte())
-                head.putShort(0.toShort()).putShort(0.toShort()).putShort(b.width.toShort()).putShort(b.height.toShort()).putInt(jpg.size)
+                head.put(1.toByte()).putShort(rw.toShort()).putShort(rh.toShort()).putShort(1.toShort()).put(flags.toByte())
+                head.putShort(0.toShort()).putShort(0.toShort()).putShort(rw.toShort()).putShort(rh.toShort()).putInt(jpg.size)
                 val msg = ByteArray(20 + jpg.size)
                 System.arraycopy(head.array(), 0, msg, 0, 20)
                 System.arraycopy(jpg, 0, msg, 20, jpg.size)
@@ -677,7 +744,7 @@ class Api(private val ctx: Context) {
                 val f = Screen.next(last, 2000) ?: Screen.current() ?: continue
                 val gap = 1000L / fps - (System.currentTimeMillis() - lastSent)
                 if (gap > 0) Thread.sleep(gap)
-                val jpg = Screen.jpeg(f.bmp, q)
+                val jpg = Screen.jpeg(f, q)
                 r.out.write("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpg.size}\r\n\r\n".toByteArray())
                 r.out.write(jpg)
                 r.out.write("\r\n".toByteArray())

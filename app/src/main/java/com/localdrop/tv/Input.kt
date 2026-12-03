@@ -18,44 +18,72 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /**
- * Turns remote-input messages (the LocalDrop protocol, also used by the web page)
- * into Android gestures:
- *   move / move_abs  -> a virtual cursor (drawn by the viewer)
- *   click            -> tap (right = long press, middle = Back)
- *   down / up        -> press, drag (live), release
- *   scroll           -> swipe (Ctrl + wheel = pinch zoom)
- *   touch            -> real fingers: one finger follows live, several are replayed on lift
- *   text / key       -> typing into the focused field, DeX-style shortcuts
- *   global           -> back, home, recents, notifications, quick settings, power, lock, screenshot, split
+ * Dual-Display Input Engine (Phone Display 0 + DeX Display 1+).
+ * Routes Touch & Mouse inputs to the active DisplayController.state.displayId via:
+ *   1) RootBridge (uid=0 app_process -> InputManager.injectInputEvent + reflected InputEvent.setDisplayId)
+ *   2) AccessibilityService (InputService) fallback on Display 0 (or API 30+ setDisplayId)
+ * Never uses shell `input tap`.
  */
 object Input {
     @Volatile var cx = 0.5f
         private set
     @Volatile var cy = 0.5f
         private set
+    @Volatile var cursorX = 540f
+        private set
+    @Volatile var cursorY = 960f
+        private set
     @Volatile var curVer = 1
         private set
     @Volatile var received = 0
+        private set
+    @Volatile var lastInjectionBackend = "none"
+        private set
+    @Volatile var lastInjectionError = ""
         private set
 
     private var appCtx: Context? = null
     private val exec = Executors.newSingleThreadScheduledExecutor()
 
+    @Volatile var onError: ((String) -> Unit)? = null
+
     fun init(ctx: Context) {
         appCtx = ctx.applicationContext
+        CursorOverlay.init(ctx)
+        RootBridge.init(ctx)
+        RootBridge.onInjectionError = { err ->
+            recordError(err)
+        }
+        val st = DisplayController.state
+        cursorX = (cx * st.width).coerceIn(0f, (st.width - 1).coerceAtLeast(0).toFloat())
+        cursorY = (cy * st.height).coerceIn(0f, (st.height - 1).coerceAtLeast(0).toFloat())
     }
 
-    val available: Boolean get() = InputService.inst != null
+    val available: Boolean get() = RootBridge.alive || InputService.inst != null
+
+    fun activeState(): DisplayController.State = DisplayController.state
+
+    fun onDisplayChanged(st: DisplayController.State) {
+        exec.execute {
+            cursorX = (cx * (st.width - 1).coerceAtLeast(1)).coerceIn(0f, (st.width - 1).coerceAtLeast(0).toFloat())
+            cursorY = (cy * (st.height - 1).coerceAtLeast(1)).coerceIn(0f, (st.height - 1).coerceAtLeast(0).toFloat())
+            CursorOverlay.hide()
+        }
+    }
 
     private fun svc(): InputService? = InputService.inst
+    private fun now(): Long = SystemClock.uptimeMillis()
 
-    private fun size(): IntArray {
-        val c = appCtx ?: return intArrayOf(1080, 1920, 320)
-        val did = if (Screen.running) Screen.captureDisplayId else Util.resolveDisplayId(c)
-        return Util.displaySize(c, did)
+    private fun recordError(msg: String) {
+        lastInjectionError = msg
+        InputService.lastError = msg
+        Cfg.lastError = msg
+        onError?.invoke(msg)
     }
 
-    private fun now(): Long = SystemClock.uptimeMillis()
+    private fun clearError() {
+        if (lastInjectionError.isNotEmpty()) lastInjectionError = ""
+    }
 
     fun handle(d: JSONObject) {
         received++
@@ -63,7 +91,7 @@ object Input {
             try {
                 dispatch(d)
             } catch (e: Exception) {
-                InputService.lastError = e.toString()
+                recordError(e.toString())
             }
         }
     }
@@ -73,21 +101,80 @@ object Input {
         exec.execute { doMove(dx, dy) }
     }
 
-    private fun setCursor(x: Float, y: Float) {
-        val nx = x.coerceIn(0f, 1f)
-        val ny = y.coerceIn(0f, 1f)
+    /** Injects via RootBridge first (works on Display 0 and DeX Display 1+); retries once if daemon dropped. */
+    private fun rootInjectMouse(type: String, x: Float, y: Float, did: Int, vs: Float = 0f, hs: Float = 0f): Boolean {
+        if (!Cfg.useRoot) return false
+        if (did != 0 && !RootBridge.supportsDisplayId && RootBridge.alive) {
+            recordError("Device ROM does not expose InputEvent.setDisplayId for Display $did")
+            return false
+        }
+        if (RootBridge.sendMouse(type, x, y, did, vs, hs)) {
+            lastInjectionBackend = "root_input_manager(d=$did)"
+            clearError()
+            return true
+        }
+        // Self-repair: try relaunching root daemon once
+        if (RootBridge.startIfNeeded(forceRetry = true) && RootBridge.sendMouse(type, x, y, did, vs, hs)) {
+            lastInjectionBackend = "root_input_manager(d=$did)"
+            clearError()
+            return true
+        }
+        return false
+    }
+
+    private fun rootInjectTouch(phase: String, x: Float, y: Float, did: Int): Boolean {
+        if (!Cfg.useRoot) return false
+        if (did != 0 && !RootBridge.supportsDisplayId && RootBridge.alive) {
+            recordError("Device ROM does not expose InputEvent.setDisplayId for Display $did")
+            return false
+        }
+        if (RootBridge.sendTouch(phase, x, y, did)) {
+            lastInjectionBackend = "root_input_manager(d=$did)"
+            clearError()
+            return true
+        }
+        if (RootBridge.startIfNeeded(forceRetry = true) && RootBridge.sendTouch(phase, x, y, did)) {
+            lastInjectionBackend = "root_input_manager(d=$did)"
+            clearError()
+            return true
+        }
+        return false
+    }
+
+    private fun updateNormalizedCursor(px: Float, py: Float, st: DisplayController.State) {
+        val mw = (st.width - 1).coerceAtLeast(1).toFloat()
+        val mh = (st.height - 1).coerceAtLeast(1).toFloat()
+        cursorX = px.coerceIn(0f, mw)
+        cursorY = py.coerceIn(0f, mh)
+        val nx = (cursorX / mw).coerceIn(0f, 1f)
+        val ny = (cursorY / mh).coerceIn(0f, 1f)
         if (nx != cx || ny != cy) {
             cx = nx
             cy = ny
             curVer++
-            if (dragging) {
-                val p = cursorPx()
-                if (dragLive) svc()?.liveAdd(p) else dragPts.add(p)
-            } else if (!Cfg.dexPadMode) {
-                svc()?.showCursor(cx, cy, false)
+        }
+    }
+
+    private fun setCursor(nx: Float, ny: Float) {
+        val st = activeState()
+        val px = nx.coerceIn(0f, 1f) * (st.width - 1).coerceAtLeast(1)
+        val py = ny.coerceIn(0f, 1f) * (st.height - 1).coerceAtLeast(1)
+        updateNormalizedCursor(px, py, st)
+        if (dragging) {
+            if (rootInjectMouse("move", cursorX, cursorY, st.displayId)) {
+                CursorOverlay.show(st.displayId, cursorX, cursorY, true)
+                return
             }
-        } else if (!dragging && !Cfg.dexPadMode) {
-            svc()?.showCursor(cx, cy, false)
+            val p = floatArrayOf(cursorX, cursorY)
+            if (dragLive) svc()?.liveAdd(p) else dragPts.add(p)
+        } else if (!Cfg.dexPadMode) {
+            if (rootInjectMouse("hover", cursorX, cursorY, st.displayId)) {
+                CursorOverlay.show(st.displayId, cursorX, cursorY, false)
+                return
+            }
+            if (st.displayId == Display.DEFAULT_DISPLAY || Build.VERSION.SDK_INT >= 30) {
+                CursorOverlay.show(st.displayId, cursorX, cursorY, false)
+            }
         }
     }
 
@@ -95,15 +182,29 @@ object Input {
         if (!dx.isFinite() || !dy.isFinite()) return
         if (Cfg.dexPadMode) {
             svc()?.padMove(dx.toFloat(), dy.toFloat())
+            lastInjectionBackend = "dex_pad"
             return
         }
-        val s = size()
-        setCursor(cx + (dx / s[0]).toFloat(), cy + (dy / s[1]).toFloat())
-    }
+        val st = activeState()
+        val nextX = (cursorX + dx.toFloat()).coerceIn(0f, (st.width - 1).coerceAtLeast(0).toFloat())
+        val nextY = (cursorY + dy.toFloat()).coerceIn(0f, (st.height - 1).coerceAtLeast(0).toFloat())
+        updateNormalizedCursor(nextX, nextY, st)
 
-    private fun cursorPx(): FloatArray {
-        val s = size()
-        return floatArrayOf(cx * (s[0] - 1), cy * (s[1] - 1))
+        if (dragging) {
+            if (rootInjectMouse("move", cursorX, cursorY, st.displayId)) {
+                CursorOverlay.show(st.displayId, cursorX, cursorY, true)
+                return
+            }
+            val p = floatArrayOf(cursorX, cursorY)
+            if (dragLive) svc()?.liveAdd(p) else dragPts.add(p)
+            return
+        }
+
+        if (rootInjectMouse("hover", cursorX, cursorY, st.displayId)) {
+            CursorOverlay.show(st.displayId, cursorX, cursorY, false)
+            return
+        }
+        CursorOverlay.show(st.displayId, cursorX, cursorY, false)
     }
 
     // ---------------------------------------------------------------- mouse buttons
@@ -112,40 +213,69 @@ object Input {
     private val dragPts = ArrayList<FloatArray>()
     private var dragT0 = 0L
 
-    private fun tap(p: FloatArray, durMs: Long = 50) {
-        svc()?.gesture(listOf(InputService.Stroke(listOf(p), 0, durMs)))
-    }
-
     private fun click(button: String, double: Boolean) {
-        val s = svc() ?: return
+        val st = activeState()
         if (Cfg.dexPadMode) {
-            s.padClick(button)
+            svc()?.padClick(button)
             return
         }
-        s.showCursor(cx, cy, true)
-        val p = cursorPx()
+        CursorOverlay.show(st.displayId, cursorX, cursorY, true)
+
+        if (button == "middle") {
+            if (rootInjectKey(KeyEvent.KEYCODE_BACK, 0, st.displayId)) return
+            svc()?.global(AccessibilityService.GLOBAL_ACTION_BACK)
+            return
+        }
+
+        val kind = when (button) {
+            "right" -> "rclick"
+            else -> "click"
+        }
+        if (rootInjectMouse(kind, cursorX, cursorY, st.displayId)) {
+            if (double && kind == "click") {
+                Thread.sleep(60)
+                rootInjectMouse("click", cursorX, cursorY, st.displayId)
+            }
+            return
+        }
+
+        // Fallback via AccessibilityService (Display 0 or API 30+)
+        val s = svc()
+        if (s == null || (st.displayId != Display.DEFAULT_DISPLAY && Build.VERSION.SDK_INT < 30)) {
+            recordError("Cannot click Display ${st.displayId}: Root daemon failed (${RootBridge.lastError}) and Accessibility cannot target DeX on Android ${Build.VERSION.RELEASE}")
+            return
+        }
+        lastInjectionBackend = "accessibility(d=${st.displayId})"
+        val p = floatArrayOf(cursorX, cursorY)
         when (button) {
             "right" -> s.gesture(listOf(InputService.Stroke(listOf(p), 0, 650)))
-            "middle" -> s.global(AccessibilityService.GLOBAL_ACTION_BACK)
             else -> if (double) {
                 s.gesture(listOf(InputService.Stroke(listOf(p), 0, 40), InputService.Stroke(listOf(p), 120, 40)))
             } else {
-                tap(p)
+                s.gesture(listOf(InputService.Stroke(listOf(p), 0, 50)))
             }
         }
     }
 
     private fun down() {
-        val s = svc() ?: return
+        val st = activeState()
         if (Cfg.dexPadMode) {
             dragging = true
-            s.padDrag(true)
+            svc()?.padDrag(true)
             return
         }
         dragging = true
         dragT0 = now()
         dragPts.clear()
-        val p = cursorPx()
+        if (rootInjectMouse("down", cursorX, cursorY, st.displayId)) {
+            CursorOverlay.show(st.displayId, cursorX, cursorY, true)
+            return
+        }
+        val s = svc() ?: run {
+            recordError("Drag down failed on Display ${st.displayId}: ${RootBridge.lastError}")
+            return
+        }
+        val p = floatArrayOf(cursorX, cursorY)
         dragLive = s.liveUsable()
         if (dragLive) s.liveBegin(p) else dragPts.add(p)
     }
@@ -153,13 +283,18 @@ object Input {
     private fun up() {
         if (!dragging) return
         dragging = false
-        val s = svc() ?: return
+        val st = activeState()
         if (Cfg.dexPadMode) {
-            s.padDrag(false)
+            svc()?.padDrag(false)
             return
         }
+        if (rootInjectMouse("up", cursorX, cursorY, st.displayId)) {
+            CursorOverlay.show(st.displayId, cursorX, cursorY, false)
+            return
+        }
+        val s = svc() ?: return
         if (dragLive) {
-            s.liveEnd(cursorPx())
+            s.liveEnd(floatArrayOf(cursorX, cursorY))
             return
         }
         val pts = ArrayList(dragPts)
@@ -170,7 +305,7 @@ object Input {
         val last = pts[pts.size - 1]
         val moved = Math.hypot((last[0] - first[0]).toDouble(), (last[1] - first[1]).toDouble())
         if (moved < 8) {
-            tap(first, if (held > 450) held.coerceAtMost(3000) else 50)
+            s.gesture(listOf(InputService.Stroke(listOf(first), 0, if (held > 450) held.coerceAtMost(3000) else 50)))
             return
         }
         s.gesture(listOf(InputService.Stroke(thin(pts, 80), 0, held.coerceIn(120, 10_000))))
@@ -191,52 +326,47 @@ object Input {
     private var scrollJob: ScheduledFuture<*>? = null
 
     private fun scroll(dy: Double, dx: Double, ctrl: Boolean) {
-        if (ctrl) {
-            zoomAcc += dy
-        } else {
+        if (ctrl) zoomAcc += dy else {
             scrollY += dy
             scrollX += dx
         }
-        if (scrollJob == null) scrollJob = exec.schedule({ flushScroll() }, 90, TimeUnit.MILLISECONDS)
+        if (scrollJob == null) scrollJob = exec.schedule({ flushScroll() }, 80, TimeUnit.MILLISECONDS)
     }
 
     private fun flushScroll() {
         scrollJob = null
-        val s = svc()
-        if (s == null) {
-            scrollY = 0.0
-            scrollX = 0.0
-            zoomAcc = 0.0
-            return
-        }
-        val sz = size()
-        val w = sz[0].toFloat()
-        val h = sz[1].toFloat()
-        val p = cursorPx()
+        val st = activeState()
+        val w = st.width.toFloat()
+        val h = st.height.toFloat()
         if (zoomAcc != 0.0) {
-            // two fingers around the cursor, apart = zoom in
+            val s = svc()
             val d = (zoomAcc / 120.0 * 0.08 * minOf(w, h)).toFloat().coerceIn(-0.35f * w, 0.35f * w)
             zoomAcc = 0.0
             val gap0 = if (d > 0) 0.05f * w else 0.05f * w - d
             val gap1 = (gap0 + d).coerceAtLeast(0.02f * w)
-            s.gesture(listOf(
-                InputService.Stroke(listOf(floatArrayOf(p[0] - gap0, p[1]), floatArrayOf(p[0] - gap1, p[1])), 0, 280),
-                InputService.Stroke(listOf(floatArrayOf(p[0] + gap0, p[1]), floatArrayOf(p[0] + gap1, p[1])), 0, 280),
+            s?.gesture(listOf(
+                InputService.Stroke(listOf(floatArrayOf(cursorX - gap0, cursorY), floatArrayOf(cursorX - gap1, cursorY)), 0, 280),
+                InputService.Stroke(listOf(floatArrayOf(cursorX + gap0, cursorY), floatArrayOf(cursorX + gap1, cursorY)), 0, 280),
             ))
             return
         }
-        // wheel: +120 = one notch up = content moves down = finger moves down
-        val ddy = (scrollY / 120.0 * 0.12 * h).toFloat().coerceIn(-0.7f * h, 0.7f * h)
-        val ddx = (-scrollX / 120.0 * 0.12 * w).toFloat().coerceIn(-0.7f * w, 0.7f * w)
+        val vs = (scrollY / 120.0).toFloat().coerceIn(-8f, 8f)
+        val hs = (-scrollX / 120.0).toFloat().coerceIn(-8f, 8f)
         scrollY = 0.0
         scrollX = 0.0
-        if (Math.abs(ddy) < 2 && Math.abs(ddx) < 2) return
+        if (Math.abs(vs) < 0.05f && Math.abs(hs) < 0.05f) return
+
         if (Cfg.dexPadMode) {
-            s.padScroll(ddy, ddx)
+            svc()?.padScroll((vs * 0.12f * h), (hs * 0.12f * w))
             return
         }
-        var x0 = p[0]
-        var y0 = p[1]
+        if (rootInjectMouse("scroll", cursorX, cursorY, st.displayId, vs, hs)) return
+
+        val s = svc() ?: return
+        val ddy = (vs * 0.12f * h).coerceIn(-0.7f * h, 0.7f * h)
+        val ddx = (hs * 0.12f * w).coerceIn(-0.7f * w, 0.7f * w)
+        var x0 = cursorX
+        var y0 = cursorY
         if (y0 + ddy > h - 2) y0 = h - 2 - ddy
         if (y0 + ddy < 1) y0 = 1 - ddy
         if (x0 + ddx > w - 2) x0 = w - 2 - ddx
@@ -244,7 +374,41 @@ object Input {
         s.gesture(listOf(InputService.Stroke(listOf(floatArrayOf(x0, y0), floatArrayOf(x0 + ddx, y0 + ddy)), 0, 260)))
     }
 
-    // ---------------------------------------------------------------- real touch
+    // ---------------------------------------------------------------- touch (explicit X,Y + multi-touch pts)
+    private fun handleDirectTouch(d: JSONObject) {
+        val st = activeState()
+        val hasNorm = d.has("nx") && d.has("ny")
+        val target: FloatArray = if (hasNorm) {
+            floatArrayOf(
+                (d.optDouble("nx", 0.5).coerceIn(0.0, 1.0) * (st.width - 1)).toFloat(),
+                (d.optDouble("ny", 0.5).coerceIn(0.0, 1.0) * (st.height - 1)).toFloat(),
+            )
+        } else {
+            val cw = d.optDouble("ctrl_w", d.optDouble("width", st.width.toDouble()))
+            val ch = d.optDouble("ctrl_h", d.optDouble("height", st.height.toDouble()))
+            DisplayController.mapCoordinates(d.optDouble("x", 0.0), d.optDouble("y", 0.0), cw, ch)
+        }
+        val phase = d.optString("phase", "tap")
+        updateNormalizedCursor(target[0], target[1], st)
+        CursorOverlay.hide()
+
+        if (rootInjectTouch(phase, target[0], target[1], st.displayId)) return
+
+        if (st.displayId != Display.DEFAULT_DISPLAY && Build.VERSION.SDK_INT < 30) {
+            recordError("Touch on DeX Display ${st.displayId} failed: ${RootBridge.lastError}")
+            return
+        }
+        val s = svc() ?: return
+        lastInjectionBackend = "accessibility(d=${st.displayId})"
+        when (phase) {
+            "down" -> if (s.liveUsable()) s.liveBegin(target) else s.gesture(listOf(InputService.Stroke(listOf(target), 0, 50)))
+            "move" -> if (s.liveUsable()) s.liveAdd(target)
+            "up" -> if (s.liveUsable()) s.liveEnd(target)
+            "long" -> s.gesture(listOf(InputService.Stroke(listOf(target), 0, 650)))
+            else -> s.gesture(listOf(InputService.Stroke(listOf(target), 0, 50)))
+        }
+    }
+
     private class Finger {
         val pts = ArrayList<FloatArray>()
         val ts = ArrayList<Long>()
@@ -255,14 +419,43 @@ object Input {
     private var touchT0 = 0L
     private var touchLast = 0L
     private var touchJob: ScheduledFuture<*>? = null
-    private var liveId: String? = null     // the finger followed live (single-finger gesture)
-    private var multi = false              // a second finger joined: replay everything on lift
+    private var liveId: String? = null
+    private var multi = false
+    private var rootTouchId: String? = null
 
     private fun touch(pts: JSONArray) {
-        val s = svc() ?: return
-        val sz = size()
+        val stState = activeState()
         val t = now()
-        if (fingers.isEmpty()) s.hideCursor()
+        if (fingers.isEmpty()) CursorOverlay.hide()
+
+        // Prefer root injection for single-finger touch when RootBridge is active (works cleanly on BOTH Display 0 and DeX Display 1!)
+        if (Cfg.useRoot && (RootBridge.alive || stState.displayId != 0) && pts.length() >= 1) {
+            val p0 = pts.optJSONObject(0)
+            if (p0 != null) {
+                val id = p0.optString("id", "0")
+                val st = p0.optString("s", "m")
+                val x = p0.optDouble("x", Double.NaN)
+                val y = p0.optDouble("y", Double.NaN)
+                if (x.isFinite() && y.isFinite()) {
+                    val tx = (x.coerceIn(0.0, 1.0) * (stState.width - 1)).toFloat()
+                    val ty = (y.coerceIn(0.0, 1.0) * (stState.height - 1)).toFloat()
+                    updateNormalizedCursor(tx, ty, stState)
+                    val phase = when {
+                        st == "u" -> "up".also { rootTouchId = null }
+                        rootTouchId == null || st == "d" -> "down".also { rootTouchId = id }
+                        else -> "move"
+                    }
+                    if (rootInjectTouch(phase, tx, ty, stState.displayId)) return
+                }
+            }
+        }
+
+        val s = svc() ?: return
+        if (stState.displayId != Display.DEFAULT_DISPLAY && Build.VERSION.SDK_INT < 30) {
+            recordError("Touch on Display ${stState.displayId} requires Root daemon on Android ${Build.VERSION.RELEASE}")
+            return
+        }
+        lastInjectionBackend = "accessibility(d=${stState.displayId})"
         for (i in 0 until minOf(pts.length(), 10)) {
             val p = pts.optJSONObject(i) ?: continue
             val id = p.optString("id", "0")
@@ -270,7 +463,7 @@ object Input {
             val x = p.optDouble("x", Double.NaN)
             val y = p.optDouble("y", Double.NaN)
             if (!x.isFinite() || !y.isFinite()) continue
-            val px = floatArrayOf((x.coerceIn(0.0, 1.0) * (sz[0] - 1)).toFloat(), (y.coerceIn(0.0, 1.0) * (sz[1] - 1)).toFloat())
+            val px = floatArrayOf((x.coerceIn(0.0, 1.0) * (stState.width - 1)).toFloat(), (y.coerceIn(0.0, 1.0) * (stState.height - 1)).toFloat())
             var f = fingers[id]
             if (f == null || f.up) {
                 if (st == "u") continue
@@ -285,7 +478,6 @@ object Input {
                     }
                 } else if (!multi) {
                     multi = true
-                    // the live finger cannot be joined by another one: end it, replay all on lift
                     if (liveId != null) {
                         val lf = fingers[liveId!!]
                         s.liveEnd(lf?.pts?.lastOrNull())
@@ -303,7 +495,6 @@ object Input {
                 if (!multi && id == liveId) s.liveEnd(px)
             }
         }
-        setCursor(cx, cy)
         touchLast = t
         if (fingers.isNotEmpty() && fingers.values.all { it.up }) {
             finishTouch()
@@ -312,7 +503,6 @@ object Input {
         }
     }
 
-    /** A finger that never reported "up" (page closed, network lost) must not stay down. */
     private fun touchWatchdog() {
         touchJob = null
         if (fingers.isEmpty()) return
@@ -350,17 +540,20 @@ object Input {
         fingers.clear()
         liveId = null
         multi = false
-        if (lastPt != null) {
-            val sz = size()
-            cx = (lastPt[0] / sz[0]).coerceIn(0f, 1f)
-            cy = (lastPt[1] / sz[1]).coerceIn(0f, 1f)
-            curVer++
-        }
+        if (lastPt != null) updateNormalizedCursor(lastPt[0], lastPt[1], activeState())
         if (list.isNotEmpty()) svc()?.gesture(list)
     }
 
-    // ---------------------------------------------------------------- global actions
+    // ---------------------------------------------------------------- global actions & keys
+    private fun rootInjectKey(code: Int, meta: Int, did: Int): Boolean {
+        return Cfg.useRoot && RootBridge.alive && RootBridge.sendKey(code, meta, did)
+    }
+
     fun globalByName(what: String): Boolean {
+        val did = activeState().displayId
+        if (what == "back" && rootInjectKey(KeyEvent.KEYCODE_BACK, 0, did)) return true
+        if (what == "home" && rootInjectKey(KeyEvent.KEYCODE_HOME, 0, did)) return true
+        if (what == "recents" && rootInjectKey(KeyEvent.KEYCODE_APP_SWITCH, 0, did)) return true
         val s = svc() ?: return false
         val a = when (what) {
             "back" -> AccessibilityService.GLOBAL_ACTION_BACK
@@ -407,12 +600,15 @@ object Input {
                 }
             }
         } catch (e: Exception) {
-            InputService.lastError = e.toString()
+            recordError(e.toString())
         }
     }
 
     fun media(cmd: String) {
+        if (StudioStageActivity.handleMediaCommand(cmd)) return
         val code = when (cmd.lowercase()) {
+            "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
             "playpause", "play_pause", "mediaplaypause" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
             "next", "medianext" -> KeyEvent.KEYCODE_MEDIA_NEXT
             "prev", "previous", "mediaprev", "mediaprevious" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
@@ -425,7 +621,7 @@ object Input {
             am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
             am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
         } catch (e: Exception) {
-            InputService.lastError = e.toString()
+            recordError(e.toString())
         }
     }
 
@@ -488,8 +684,8 @@ object Input {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         val did = when (displayPref) {
             "phone" -> Display.DEFAULT_DISPLAY
-            "dex" -> Util.displays(c).firstOrNull { !it.isDefault }?.id ?: Display.DEFAULT_DISPLAY
-            else -> if (Screen.running) Screen.captureDisplayId else Util.resolveDisplayId(c)
+            "dex" -> Util.externalDisplay(c)?.id ?: Display.DEFAULT_DISPLAY
+            else -> activeState().displayId
         }
         return try {
             if (did != Display.DEFAULT_DISPLAY && Build.VERSION.SDK_INT >= 26) {
@@ -529,10 +725,34 @@ object Input {
             "mediaprev", "mediaprevious" -> { media("prev"); return }
             "mediastop" -> { media("stop"); return }
         }
-        val s = svc() ?: return
+        val did = activeState().displayId
         val ctrl = "ctrl" in mods || "control" in mods
         val alt = "alt" in mods
         val win = "win" in mods || "meta" in mods || "lwin" in mods
+
+        // Direct KeyEvent injection for hardware keys when RootBridge is active on Display 1+
+        val directCode = when (k) {
+            "backspace", "back_space" -> KeyEvent.KEYCODE_DEL
+            "delete", "del" -> KeyEvent.KEYCODE_FORWARD_DEL
+            "enter", "return" -> KeyEvent.KEYCODE_ENTER
+            "escape", "esc", "browserback", "back" -> KeyEvent.KEYCODE_BACK
+            "lwin", "rwin", "win", "meta", "super", "os" -> KeyEvent.KEYCODE_HOME
+            "home" -> KeyEvent.KEYCODE_MOVE_HOME
+            "end" -> KeyEvent.KEYCODE_MOVE_END
+            "left", "arrowleft" -> KeyEvent.KEYCODE_DPAD_LEFT
+            "right", "arrowright" -> KeyEvent.KEYCODE_DPAD_RIGHT
+            "up", "arrowup" -> KeyEvent.KEYCODE_DPAD_UP
+            "down", "arrowdown" -> KeyEvent.KEYCODE_DPAD_DOWN
+            "tab" -> KeyEvent.KEYCODE_TAB
+            "space" -> KeyEvent.KEYCODE_SPACE
+            else -> 0
+        }
+        if (directCode != 0 && !ctrl && !alt && !win && rootInjectKey(directCode, 0, did)) {
+            repeat((count - 1).coerceAtLeast(0)) { rootInjectKey(directCode, 0, did) }
+            return
+        }
+
+        val s = svc() ?: return
         repeat(count) {
             when {
                 ctrl && k == "c" -> s.nodeAction(AccessibilityNodeInfo.ACTION_COPY)
@@ -575,6 +795,13 @@ object Input {
             "move_abs" -> setCursor(d.optDouble("nx", 0.5).toFloat(), d.optDouble("ny", 0.5).toFloat())
             "click" -> {
                 if (d.has("nx") && d.has("ny")) setCursor(d.optDouble("nx").toFloat(), d.optDouble("ny").toFloat())
+                else if (d.has("x") && d.has("y")) {
+                    val st = activeState()
+                    val cw = d.optDouble("ctrl_w", d.optDouble("width", st.width.toDouble()))
+                    val ch = d.optDouble("ctrl_h", d.optDouble("height", st.height.toDouble()))
+                    val pt = DisplayController.mapCoordinates(d.optDouble("x"), d.optDouble("y"), cw, ch)
+                    updateNormalizedCursor(pt[0], pt[1], st)
+                }
                 click(d.optString("button", "left"), d.optBoolean("double", false))
             }
             "down" -> if (d.optString("button", "left") == "left") down()
@@ -588,15 +815,21 @@ object Input {
                 if (t.isNotEmpty()) svc()?.typeText(t)
             }
             "key" -> key(d.optString("key", ""), mods(d), d.optInt("count", 1).coerceIn(1, 50))
-            "touch" -> touch(d.optJSONArray("pts") ?: JSONArray())
+            "touch" -> {
+                if (d.has("pts")) touch(d.optJSONArray("pts") ?: JSONArray())
+                else handleDirectTouch(d)
+            }
             "global" -> globalByName(d.optString("what"))
             "volume" -> volume(d.optString("dir", "up"), d.optInt("val", -1))
             "media" -> media(d.optString("cmd", "playpause"))
             "dex_pad" -> {
                 Cfg.dexPadMode = d.optBoolean("on", !Cfg.dexPadMode)
-                if (Cfg.dexPadMode) svc()?.hideCursor()
+                if (Cfg.dexPadMode) CursorOverlay.hide()
             }
-            "launch" -> launch(d.optString("target", ""), d.optString("display", ""))
+            "launch", "open_app" -> {
+                val pkg = d.optString("package", d.optString("target", ""))
+                launch(pkg, d.optString("display", ""))
+            }
         }
     }
 }

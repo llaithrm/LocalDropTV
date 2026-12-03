@@ -84,6 +84,7 @@ class MainActivity : Activity() {
     private var auto = false
     private var lastConfigWidth = 0
     private var pendingSaveItem: Db.Item? = null
+    private var qrShownThisLaunch = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -91,14 +92,34 @@ class MainActivity : Activity() {
         Cfg.init(this)
         Store.init(this)
         Db.init(this)
+        DisplayController.init(this)
+        RootBridge.init(this)
+        Screen.init(this)
         Input.init(this)
-        ServerService.start(this, Intent(this, ServerService::class.java).setAction(ServerService.ACT_START))
+        QrOverlayManager.init(this)
+        StudioOverlay.init(this)
+
+        syncKeepScreenOnFlag()
+        if (Cfg.serverEnabled && Cfg.autoStartOnLaunch) {
+            ServerService.start(this, Intent(this, ServerService::class.java).setAction(ServerService.ACT_START))
+        }
         auto = intent?.getBooleanExtra(EXTRA_AUTO, false) == true
         tab = intent?.getIntExtra(EXTRA_TAB, TAB_DEVICES) ?: TAB_DEVICES
         lastConfigWidth = resources.configuration.screenWidthDp
         buildShell()
         showTab(tab)
-        if ((auto || Cfg.autoScreen) && !Screen.running) startScreen()
+        if ((auto || Cfg.autoScreen) && !Screen.running && !Cfg.useRoot) startScreen()
+        if (!qrShownThisLaunch && (!Cfg.firstLaunchDone || Cfg.showQrOnLaunch)) {
+            qrShownThisLaunch = true
+            Cfg.firstLaunchDone = true
+            Ui.main.postDelayed({ QrOverlayManager.showEverywhere(this) }, 350)
+        }
+    }
+
+    private fun syncKeepScreenOnFlag() {
+        if (Cfg.keepScreenOn) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        StudioOverlay.syncKeepScreenOn()
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -228,9 +249,10 @@ class MainActivity : Activity() {
 
     private fun updateHeaderStatus() {
         if (!::headPills.isInitialized) return
-        headSub.text = "${Cfg.name}  ·  http://${Util.ip()}:${Cfg.PORT}"
+        val st = DisplayController.state
+        headSub.text = "${Cfg.name}  ·  http://${Util.ip()}:${Cfg.activePort}  ·  Clients: ${ServerService.wsClientsCount}"
         headPills.removeAllViews()
-        val dex = Util.isDexActive(this)
+        val dex = st.mode == "dex"
         fun addPill(label: String, bg: Int, fg: Int, stroke: Int) {
             val p = Ui.pill(this, label, bg, fg, stroke)
             val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -238,19 +260,23 @@ class MainActivity : Activity() {
             headPills.addView(p, lp)
         }
         addPill(
-            s(if (dex) R.string.mode_badge_dex else R.string.mode_badge_phone),
+            "${st.mode.uppercase()} D${st.displayId}",
             if (dex) Ui.ACCENT_DIM else Ui.CARD2,
             if (dex) Ui.ACCENT else Ui.MUTED,
             if (dex) Ui.ACCENT else Ui.BORDER,
         )
         addPill(
-            if (Screen.running) "📺 ${Screen.realW}×${Screen.realH}" else "📺 متوقف",
+            if (Screen.running) "📺 ${st.width}×${st.height}" else "📺 متوقف",
             if (Screen.running) Ui.GREEN_DIM else Ui.CARD2,
             if (Screen.running) Ui.GREEN else Ui.MUTED,
             if (Screen.running) Ui.GREEN else Ui.BORDER,
         )
         addPill(
-            if (Input.available) "👆 اللمس يعمل" else "⚠️ اللمس",
+            when {
+                RootBridge.alive && RootBridge.supportsDisplayId -> "⚡ Root + D${st.displayId}"
+                Input.available -> "👆 Accessibility"
+                else -> "⚠️ التحكم"
+            },
             if (Input.available) Ui.GREEN_DIM else Ui.RED_DIM,
             if (Input.available) Ui.GREEN else Ui.RED,
             if (Input.available) Ui.GREEN else Ui.RED,
@@ -920,7 +946,7 @@ class MainActivity : Activity() {
 
     private fun hostTab() {
         val ip = Util.ip()
-        val url = "http://$ip:${Cfg.PORT}"
+        val url = "http://$ip:${Cfg.activePort}"
         val qrCard = Ui.card(this, 16)
         qrCard.gravity = Gravity.CENTER_HORIZONTAL
         qrCard.addView(Ui.text(this, Cfg.name, 19f, Ui.TEXT, true))
@@ -938,10 +964,13 @@ class MainActivity : Activity() {
             it.setMargins(0, Ui.dp(this, 8), 0, Ui.dp(this, 8))
         })
         qrCard.addView(Ui.text(this, s(R.string.host_qr_hint), 12.5f, Ui.MUTED).also { it.gravity = Gravity.CENTER })
-        val addr = Ui.text(this, "$url\nhttp://${Cfg.mdnsHost()}:${Cfg.PORT}", 14f, Ui.ACCENT, true)
+        val addr = Ui.text(this, "$url\nhttp://${Cfg.mdnsHost()}:${Cfg.activePort}", 14f, Ui.ACCENT, true)
         addr.gravity = Gravity.CENTER
         addr.setTextIsSelectable(true)
         qrCard.addView(addr)
+        qrCard.addView(Ui.full(Ui.button(this, "Show QR (Phone + DeX TV)", Ui.ACCENT) {
+            QrOverlayManager.showEverywhere(this)
+        }, 8))
         if (Cfg.password.isNotEmpty()) {
             qrCard.addView(Ui.pill(this, "\uD83D\uDD12 " + s(R.string.host_has_password), Ui.AMBER_DIM, Ui.AMBER))
         }
@@ -998,33 +1027,42 @@ class MainActivity : Activity() {
     }
 
     private fun displaySummary(): String {
+        val st = DisplayController.state
         val all = Util.displays(this)
-        val targetId = if (Screen.running) Screen.captureDisplayId else Util.resolveDisplayId(this, Util.currentDisplayId(this))
-        val cur = all.firstOrNull { it.id == targetId } ?: all.firstOrNull()
         val listTxt = all.joinToString("  |  ") {
-            val tag = if (it.isDefault) "هاتف" else "DeX/خارجية"
+            val tag = if (it.isDefault) "Phone" else "DeX/Ext #${it.id}"
             "$tag (${it.width}×${it.height})"
         }
-        val activeTxt = cur?.let { "${if (it.isDefault) "شاشة الهاتف" else it.name} (${it.width}×${it.height})" } ?: "غير محدد"
-        return "الهدف: $activeTxt\nالمتصل: $listTxt" +
-            if (all.any { !it.isDefault } && Build.VERSION.SDK_INT < 30) "\n" + s(R.string.st_display_dex_note) else ""
+        return "Mode: ${st.mode.uppercase()}  ·  ActiveDisplay: ${st.displayId} (${st.width}×${st.height})\nDisplays: $listTxt\nControl Mode: ${Cfg.controlMode}"
+    }
+
+    private fun overlayOk(): Boolean = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this)
+
+    private fun openOverlaySettings() {
+        try {
+            if (Build.VERSION.SDK_INT >= 23) {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun pickDisplayDialog(restartCapture: Boolean) {
-        val all = Util.displays(this)
-        val opts = ArrayList<Pair<String, Int>>()
-        opts.add(s(R.string.disp_auto) to -1)
-        opts.add(s(R.string.disp_dex) to -2)
-        opts.add(s(R.string.disp_phone) to 0)
-        for (d in all) if (!d.isDefault) opts.add("${d.name} (${d.width}×${d.height})" to d.id)
+        val opts = arrayOf(
+            "Auto (DeX Display 1 if connected, else Phone 0)" to Cfg.MODE_AUTO,
+            "Force Phone (Display 0)" to Cfg.MODE_PHONE,
+            "Force DeX / External Display" to Cfg.MODE_DEX,
+        )
         AlertDialog.Builder(this)
             .setTitle(R.string.set_target_disp)
             .setItems(opts.map { it.first }.toTypedArray()) { _, w ->
-                Cfg.targetDisplay = opts[w].second
+                Cfg.controlMode = opts[w].second
+                DisplayController.refresh(forceNotify = true)
+                ServerService.broadcastStatus()
                 updateHeaderStatus()
                 if (tab == TAB_HOST) renderHostStatus()
                 if (tab == TAB_SETTINGS) showTab(TAB_SETTINGS)
-                if (restartCapture) startScreen()
+                if (restartCapture && Screen.mode == "media_projection") startScreen()
             }
             .show()
     }
@@ -1032,44 +1070,73 @@ class MainActivity : Activity() {
     private fun renderHostStatus() {
         if (!::hostStatus.isInitialized || tab != TAB_HOST) return
         hostStatus.removeAllViews()
+        val st = DisplayController.state
         val server = ServerService.http?.running == true
-        statusRow(server, s(R.string.st_server), if (server) "" else (ServerService.http?.error ?: ""),
+        val srvDetail = if (server) {
+            "http://${Util.ip()}:${Cfg.activePort}  ·  Clients: ${ServerService.wsClientsCount}"
+        } else {
+            ServerService.http?.error ?: Cfg.lastError.ifEmpty { "Stopped" }
+        }
+        statusRow(server, s(R.string.st_server), srvDetail,
             s(if (server) R.string.stop else R.string.start)) {
             if (server) {
+                Cfg.serverEnabled = false
                 Screen.stop()
                 startService(Intent(this, ServerService::class.java).setAction(ServerService.ACT_STOP))
-            } else ServerService.start(this, Intent(this, ServerService::class.java).setAction(ServerService.ACT_START))
+            } else {
+                Cfg.serverEnabled = true
+                ServerService.start(this, Intent(this, ServerService::class.java).setAction(ServerService.ACT_START))
+            }
             Ui.main.postDelayed({ renderHostStatus() }, 600)
         }
-        statusRow(Screen.running, s(R.string.st_screen), s(if (Screen.running) R.string.st_screen_detail_on else R.string.st_screen_detail_off),
+
+        val capDetail = when {
+            Screen.running -> "${Screen.mode} on Display ${Screen.captureDisplayId} (${Screen.realW}×${Screen.realH})"
+            Screen.revoked -> "MediaProjection revoked — tap Start to re-grant"
+            else -> s(R.string.st_screen_detail_off)
+        }
+        statusRow(Screen.running, s(R.string.st_screen), capDetail,
             s(if (Screen.running) R.string.stop else R.string.start)) {
             if (Screen.running) Screen.stop() else startScreen()
             Ui.main.postDelayed({ renderHostStatus() }, 600)
         }
+
         statusRow(true, s(R.string.st_display), displaySummary(), s(R.string.st_display_choose)) {
             pickDisplayDialog(restartCapture = Screen.running)
         }
+
+        val rootDetail = when {
+            RootBridge.alive -> "uid=${RootBridge.uid}  ·  setDisplayId=${RootBridge.supportsDisplayId}  ·  SurfaceControl=${RootBridge.supportsSurfaceControl}"
+            else -> "Root not connected (${RootBridge.lastError.ifEmpty { "tap Retry Root" }})"
+        }
+        statusRow(RootBridge.alive, "Root Injection (Display ID)", rootDetail, "Retry Root") {
+            bg.execute {
+                RootBridge.startIfNeeded(forceRetry = true)
+                if (RootBridge.alive) Screen.ensureStartedForActiveDisplay(this)
+                Ui.main.post { renderHostStatus(); updateHeaderStatus() }
+            }
+        }
+
         val accSet = accEnabledInSettings()
         val accDetail = when {
-            Input.available -> s(R.string.st_input_detail_on)
+            InputService.inst != null -> "Accessibility active (Display 0 + DeX Pad + Keys)"
             accSet -> s(R.string.st_input_detail_stuck)
             else -> s(R.string.st_input_detail_off)
         }
-        statusRow(Input.available, s(R.string.st_input), accDetail, s(R.string.open_settings)) {
-            try {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            } catch (_: Exception) {
-            }
+        statusRow(InputService.inst != null, s(R.string.st_input), accDetail, s(R.string.open_settings)) {
+            try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) {}
         }
+
+        statusRow(overlayOk(), "Overlay (SYSTEM_ALERT_WINDOW)",
+            if (overlayOk()) "Granted (DeX cursor, QR & Studio Lower Third overlays ready)" else "Grant permission to draw QR, Mouse cursor & Studio overlays on DeX",
+            if (overlayOk()) null else s(R.string.allow)) { openOverlaySettings() }
+
         statusRow(storageOk(), s(R.string.st_storage), Store.folder.absolutePath, if (storageOk()) null else s(R.string.allow)) { askStorage() }
         statusRow(batteryOk(), s(R.string.st_battery), s(R.string.st_battery_detail), if (batteryOk()) null else s(R.string.allow)) {
             try {
                 startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
             } catch (_: Exception) {
-                try {
-                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                } catch (_: Exception) {
-                }
+                try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: Exception) {}
             }
         }
         val test = Ui.button(this, s(R.string.test_control), Ui.CARD2) {
@@ -1087,11 +1154,13 @@ class MainActivity : Activity() {
 
     private fun updateDiag() {
         if (!::diag.isInitialized) return
-        val err = InputService.lastError
-        diag.text = s(R.string.diag, Input.received, InputService.gestures) + if (err.isNotEmpty()) "\n" + s(R.string.diag_err, err) else ""
+        val err = Cfg.lastError.ifEmpty { InputService.lastError }
+        diag.text = "Inputs received: ${Input.received}  ·  Backend: ${Input.lastInjectionBackend}  ·  Acc gestures: ${InputService.gestures}" +
+            if (err.isNotEmpty()) "\nLast error: $err" else ""
     }
 
     private var lastHostSig = ""
+    private var lastSetSig = ""
     private val liveTicker: Runnable = object : Runnable {
         override fun run() {
             updateHeaderStatus()
@@ -1101,24 +1170,34 @@ class MainActivity : Activity() {
             } else if (tab == TAB_INBOX && Db.seq != lastDbSeq) {
                 renderInbox()
             } else if (tab == TAB_HOST) {
-                val sig = "${ServerService.http?.running}|${Screen.running}|${Screen.captureDisplayId}|${Input.available}|${storageOk()}|${batteryOk()}|${Util.displays(this@MainActivity).size}"
+                val st = DisplayController.state
+                val sig = "${ServerService.http?.running}|${Cfg.activePort}|${ServerService.wsClientsCount}|${Screen.running}|${Screen.mode}|${st.displayId}|${RootBridge.alive}|${InputService.inst != null}|${overlayOk()}|${storageOk()}|${batteryOk()}"
                 if (sig != lastHostSig) {
                     lastHostSig = sig
                     renderHostStatus()
                 } else updateDiag()
+            } else if (tab == TAB_SETTINGS) {
+                val st = DisplayController.state
+                val sig = "${ServerService.http?.running}|${Cfg.activePort}|${ServerService.wsClientsCount}|${st.mode}|${st.displayId}|${Screen.running}|${Cfg.lastError}"
+                if (sig != lastSetSig && ::settingsStatusTv.isInitialized) {
+                    lastSetSig = sig
+                    updateSettingsStatusBanner()
+                }
             }
             Ui.main.postDelayed(this, 1000)
         }
     }
 
     private fun startScreen() {
-        ServerService.start(this, Intent(this, ServerService::class.java).setAction(ServerService.ACT_START))
-        if (Screen.running && Cfg.targetDisplay == -1) {
+        if (Cfg.serverEnabled) ServerService.start(this, Intent(this, ServerService::class.java).setAction(ServerService.ACT_START))
+        if (Cfg.useRoot && RootBridge.startIfNeeded(false) && RootBridge.supportsSurfaceControl) {
+            Screen.ensureStartedForActiveDisplay(this)
             if (auto) moveTaskToBack(true)
             return
         }
+        val st = DisplayController.state
         val curDid = Util.currentDisplayId(this)
-        val wantDid = Util.resolveDisplayId(this, curDid)
+        val wantDid = st.displayId
         if (wantDid != curDid && Build.VERSION.SDK_INT >= 26) {
             try {
                 val opts = ActivityOptions.makeBasic().setLaunchDisplayId(wantDid)
@@ -1151,71 +1230,232 @@ class MainActivity : Activity() {
         }
     }
 
+    private lateinit var settingsStatusTv: TextView
+
+    private fun updateSettingsStatusBanner() {
+        if (!::settingsStatusTv.isInitialized) return
+        val running = ServerService.http?.running == true
+        val st = DisplayController.state
+        val statusWord = if (running) "RUNNING" else "STOPPED"
+        val errLine = Cfg.lastError.takeIf { it.isNotEmpty() }?.let { "\nError: $it" } ?: ""
+        settingsStatusTv.text = "Status: $statusWord\n" +
+            "IP: ${Util.ip()}   ·   Port: ${Cfg.activePort} (configured ${Cfg.port})\n" +
+            "Connected WebSocket Clients: ${ServerService.wsClientsCount}\n" +
+            "Current Mode: ${st.mode.uppercase()}   ·   ActiveDisplay: ${st.displayId} (${st.width}×${st.height})\n" +
+            "Root uid=0: ${RootBridge.alive} (setDisplayId=${RootBridge.supportsDisplayId})   ·   Capture: ${Screen.mode}" +
+            errLine
+    }
+
+    private fun showSamsungOneUiTips() {
+        val msg = """
+Samsung S8+ / One UI Keep-Alive Checklist:
+1. Tap 'Disable Battery Optimization' above so Android Doze allows Unrestricted background use.
+2. Open Settings -> Device Care -> Battery -> App power management -> Never sleeping apps -> Add LocalDrop TV.
+3. Turn OFF 'Put unused apps to sleep' and 'Adaptive battery' if running 24/7.
+4. Open Recents view -> tap LocalDrop TV app icon -> choose 'Lock this app' so swiping Recents won't kill it.
+5. Grant Root ('su' forever in Magisk) + 'Draw over other apps' + Accessibility Service so Display 1 DeX capture, cursor, and Lower Third never drop.
+        """.trimIndent()
+        AlertDialog.Builder(this)
+            .setTitle("Keep Alive on Samsung One UI")
+            .setMessage(msg)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
     // ================================================================== settings
     private fun settingsTab() {
+        // Live Server Status Card (Part 2)
+        val c0 = Ui.card(this, 14)
+        c0.addView(Ui.section(this, "Live Studio Server Status"))
+        settingsStatusTv = Ui.text(this, "", 13f, Ui.TEXT)
+        settingsStatusTv.setTextIsSelectable(true)
+        c0.addView(settingsStatusTv)
+        updateSettingsStatusBanner()
+
+        val qrActionRow = Ui.hbox(this)
+        qrActionRow.setPadding(0, Ui.dp(this, 8), 0, 0)
+        qrActionRow.addView(Ui.weight(Ui.button(this, "Show QR (Phone + DeX)", Ui.ACCENT) {
+            QrOverlayManager.showEverywhere(this)
+        }))
+        qrActionRow.addView(Ui.weight(Ui.button(this, "Restart Server", Ui.CARD2) {
+            if (!Cfg.serverEnabled) Cfg.serverEnabled = true
+            ServerService.start(this, Intent(this, ServerService::class.java).setAction(ServerService.ACT_RESTART))
+            Ui.toast(this, "Restarting Studio Server...")
+            Ui.main.postDelayed({ updateSettingsStatusBanner(); updateHeaderStatus() }, 700)
+        }))
+        c0.addView(qrActionRow)
+
+        // Card 1: Server Control, Port, Identity
         val c1 = Ui.card(this, 14)
-        c1.addView(Ui.section(this, s(R.string.sec_identity)))
+        c1.addView(Ui.section(this, "Server & Network Control"))
+        c1.addView(Ui.switchRow(this, "Enable Studio Server", "Run HTTP + WebSocket server in foreground service", Cfg.serverEnabled) { en ->
+            Cfg.serverEnabled = en
+            if (en) {
+                ServerService.start(this, Intent(this, ServerService::class.java).setAction(ServerService.ACT_START))
+                if (Cfg.watchdogEnabled) WatchdogReceiver.scheduleNext(this, 5000L)
+            } else {
+                WatchdogReceiver.cancel(this)
+                Screen.stop()
+                startService(Intent(this, ServerService::class.java).setAction(ServerService.ACT_STOP))
+            }
+            Ui.main.postDelayed({ updateSettingsStatusBanner(); updateHeaderStatus() }, 500)
+        })
+        c1.addView(Ui.divider(this))
+
+        c1.addView(Ui.text(this, "Server Port (1024 - 65535)", 13f, Ui.MUTED))
+        val portRow = Ui.hbox(this)
+        val portField = Ui.inputField(this, "8765", Cfg.port.toString(), false, true).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        portRow.addView(portField, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = Ui.dp(this@MainActivity, 8)
+        })
+        portRow.addView(Ui.button(this, "Apply Port", Ui.ACCENT) {
+            val raw = portField.text.toString().trim().toIntOrNull()
+            if (raw == null || raw !in 1024..65535) {
+                Ui.toast(this, "Invalid port: enter a number from 1024 to 65535")
+                return@button
+            }
+            val changed = raw != Cfg.port || raw != Cfg.activePort
+            Cfg.port = raw
+            Cfg.activePort = raw
+            if (changed && Cfg.serverEnabled) {
+                ServerService.start(this, Intent(this, ServerService::class.java).setAction(ServerService.ACT_RESTART))
+                Ui.toast(this, "Port updated to $raw — restarting server")
+            } else {
+                Ui.toast(this, "Port saved ($raw)")
+            }
+            Ui.main.postDelayed({ updateSettingsStatusBanner(); updateHeaderStatus() }, 700)
+        })
+        c1.addView(portRow)
+        c1.addView(Ui.divider(this))
+
         c1.addView(Ui.text(this, s(R.string.device_name), 13f, Ui.MUTED))
         val name = Ui.inputField(this, s(R.string.device_name), Cfg.name, false, true)
         c1.addView(name)
         c1.addView(Ui.text(this, s(R.string.password), 13f, Ui.MUTED))
         val pass = Ui.inputField(this, s(R.string.password_hint), Cfg.password, false, true)
         c1.addView(pass)
-        c1.addView(Ui.full(Ui.button(this, s(R.string.save), Ui.ACCENT) {
+        c1.addView(Ui.full(Ui.button(this, s(R.string.save), Ui.CARD2) {
             val renamed = name.text.toString().trim() != Cfg.name
             Cfg.name = name.text.toString()
             Cfg.password = pass.text.toString()
             Ui.toast(this, s(R.string.saved))
             updateHeaderStatus()
             if (renamed && ServerService.http?.running == true) {
-                startService(Intent(this, ServerService::class.java).setAction(ServerService.ACT_STOP))
-                Ui.main.postDelayed({ ServerService.start(this, Intent(this, ServerService::class.java).setAction(ServerService.ACT_START)) }, 800)
+                ServerService.start(this, Intent(this, ServerService::class.java).setAction(ServerService.ACT_RESTART))
             }
         }, 6))
 
+        // Card 2: Startup, Watchdog, QR, Keep Screen On
         val c2 = Ui.card(this, 14)
-        c2.addView(Ui.section(this, s(R.string.sec_startup)))
-        c2.addView(Ui.switchRow(this, s(R.string.autostart), s(R.string.autostart_sub), Cfg.autostart) { Cfg.autostart = it })
+        c2.addView(Ui.section(this, "Startup, QR & Watchdog"))
+        c2.addView(Ui.switchRow(this, "Auto-Start Server on Boot", "Start automatically on device reboot", Cfg.autostart) { Cfg.autostart = it })
         c2.addView(Ui.divider(this))
-        c2.addView(Ui.switchRow(this, s(R.string.set_auto_screen), s(R.string.set_auto_screen_sub), Cfg.autoScreen) { Cfg.autoScreen = it })
+        c2.addView(Ui.switchRow(this, "Auto-Start on App Launch", "Start Studio Server immediately when opening app", Cfg.autoStartOnLaunch) { Cfg.autoStartOnLaunch = it })
+        c2.addView(Ui.divider(this))
+        c2.addView(Ui.switchRow(this, "Auto-Start Screen Capture", "Request capture consent automatically if non-root", Cfg.autoScreen) { Cfg.autoScreen = it })
+        c2.addView(Ui.divider(this))
+        c2.addView(Ui.switchRow(this, "Show QR Code on Launch", "Open full-screen QR window when starting app", Cfg.showQrOnLaunch) { Cfg.showQrOnLaunch = it })
+        c2.addView(Ui.divider(this))
+        c2.addView(Ui.switchRow(this, "Keep Screen On", "Keep Phone/DeX display awake while Studio Server runs", Cfg.keepScreenOn) {
+            Cfg.keepScreenOn = it
+            syncKeepScreenOnFlag()
+        })
+        c2.addView(Ui.divider(this))
+        c2.addView(Ui.switchRow(this, "Auto-Restart / Watchdog (5s)", "Automatically revive HTTP server & capture if killed", Cfg.watchdogEnabled) {
+            Cfg.watchdogEnabled = it
+            if (it && Cfg.serverEnabled) WatchdogReceiver.scheduleNext(this, 5000L)
+            else WatchdogReceiver.cancel(this)
+        })
         c2.addView(Ui.divider(this))
         c2.addView(Ui.switchRow(this, s(R.string.set_notify), s(R.string.set_notify_sub), Cfg.notify) { Cfg.notify = it })
 
+        // Card 3: Control Mode, Input Mode, Quality, Root
         val c3 = Ui.card(this, 14)
-        c3.addView(Ui.section(this, s(R.string.sec_display_touch)))
-        val dispLabel = when (Cfg.targetDisplay) {
-            -2 -> s(R.string.disp_dex)
-            0 -> s(R.string.disp_phone)
-            -1 -> s(R.string.disp_auto)
-            else -> "Display #${Cfg.targetDisplay}"
+        c3.addView(Ui.section(this, "Control Mode, Input & Quality"))
+        c3.addView(Ui.text(this, "Display Control Mode (applied immediately)", 13.5f, Ui.TEXT, true))
+        val modeRg = RadioGroup(this)
+        val modeOpts = listOf(
+            Cfg.MODE_AUTO to "Auto (Display 1 DeX if valid, else Display 0 Phone)",
+            Cfg.MODE_PHONE to "Force Phone (Display 0)",
+            Cfg.MODE_DEX to "Force DeX (Display 1+)",
+        )
+        for ((i, pair) in modeOpts.withIndex()) {
+            val rb = RadioButton(this)
+            rb.id = 2000 + i
+            rb.text = pair.second
+            rb.setTextColor(Ui.TEXT)
+            modeRg.addView(rb)
         }
-        val dispRow = Ui.hbox(this)
-        dispRow.addView(Ui.text(this, s(R.string.set_target_disp) + "\n$dispLabel", 13.5f, Ui.TEXT),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        dispRow.addView(Ui.button(this, s(R.string.st_display_choose), Ui.CARD2) { pickDisplayDialog(false) })
-        c3.addView(dispRow)
+        val modeIdx = modeOpts.indexOfFirst { it.first == Cfg.controlMode }.coerceAtLeast(0)
+        modeRg.check(2000 + modeIdx)
+        modeRg.setOnCheckedChangeListener { _, id ->
+            val sel = modeOpts[(id - 2000).coerceIn(0, modeOpts.lastIndex)].first
+            Cfg.controlMode = sel
+            DisplayController.refresh(forceNotify = true)
+            ServerService.broadcastStatus()
+            updateSettingsStatusBanner()
+            updateHeaderStatus()
+        }
+        c3.addView(modeRg)
         c3.addView(Ui.divider(this))
-        c3.addView(Ui.switchRow(this, s(R.string.set_live), s(R.string.set_live_sub), Cfg.liveTouch) { Cfg.liveTouch = it })
+
+        c3.addView(Ui.text(this, "Default Input Mode", 13.5f, Ui.TEXT, true))
+        val inpRg = RadioGroup(this)
+        val inpOpts = listOf(
+            Cfg.INPUT_MOUSE to "Mouse (Relative dx/dy + Cursor Hover + Click)",
+            Cfg.INPUT_TOUCH to "Touch (Direct mapped X/Y Touch Injection)",
+        )
+        for ((i, pair) in inpOpts.withIndex()) {
+            val rb = RadioButton(this)
+            rb.id = 2100 + i
+            rb.text = pair.second
+            rb.setTextColor(Ui.TEXT)
+            inpRg.addView(rb)
+        }
+        inpRg.check(if (Cfg.defaultInputMode == Cfg.INPUT_MOUSE) 2100 else 2101)
+        inpRg.setOnCheckedChangeListener { _, id ->
+            Cfg.defaultInputMode = if (id == 2100) Cfg.INPUT_MOUSE else Cfg.INPUT_TOUCH
+            ServerService.broadcastStatus()
+        }
+        c3.addView(inpRg)
         c3.addView(Ui.divider(this))
-        c3.addView(Ui.switchRow(this, s(R.string.set_direct), s(R.string.set_direct_sub), Cfg.directTouch) { Cfg.directTouch = it })
-        c3.addView(Ui.divider(this))
-        c3.addView(Ui.switchRow(this, s(R.string.set_vol_keys), s(R.string.set_vol_keys_sub), Cfg.remoteVolumeKeys) { Cfg.remoteVolumeKeys = it })
-        c3.addView(Ui.divider(this))
-        c3.addView(Ui.switchRow(this, s(R.string.set_dex_pad), s(R.string.set_dex_pad_sub), Cfg.dexPadMode) { Cfg.dexPadMode = it })
-        c3.addView(Ui.divider(this))
-        c3.addView(Ui.text(this, s(R.string.ctl_quality), 13.5f, Ui.TEXT, true))
+
+        c3.addView(Ui.text(this, "Streaming Quality (Low / Medium / High — live)", 13.5f, Ui.TEXT, true))
         val rg = RadioGroup(this)
-        val qn = arrayOf(R.string.q_fast, R.string.q_balanced, R.string.q_sharp)
+        val qn = listOf("Low (640p · 15fps · Fast)", "Medium (1280p · 25fps · Balanced)", "High (1920p · 30fps · Sharp)")
         for ((i, n) in qn.withIndex()) {
             val rb = RadioButton(this)
             rb.id = 1000 + i
-            rb.text = s(n)
+            rb.text = n
             rb.setTextColor(Ui.TEXT)
             rg.addView(rb)
         }
         rg.check(1000 + Cfg.quality)
-        rg.setOnCheckedChangeListener { _, id -> Cfg.quality = id - 1000 }
+        rg.setOnCheckedChangeListener { _, id ->
+            Cfg.quality = id - 1000
+            Screen.applyQuality()
+            ServerService.broadcastStatus()
+        }
         c3.addView(rg)
+        c3.addView(Ui.divider(this))
+
+        c3.addView(Ui.switchRow(this, "Root Engine (InputManager + SurfaceControl)", "Use su daemon for true Display 1 DeX capture & injection", Cfg.useRoot) { en ->
+            Cfg.useRoot = en
+            if (en) {
+                bg.execute {
+                    RootBridge.startIfNeeded(forceRetry = true)
+                    Screen.ensureStartedForActiveDisplay(this)
+                    Ui.main.post { updateSettingsStatusBanner(); updateHeaderStatus() }
+                }
+            } else {
+                RootBridge.stop()
+            }
+        })
+        c3.addView(Ui.switchRow(this, s(R.string.set_vol_keys), s(R.string.set_vol_keys_sub), Cfg.remoteVolumeKeys) { Cfg.remoteVolumeKeys = it })
+        c3.addView(Ui.switchRow(this, s(R.string.set_dex_pad), s(R.string.set_dex_pad_sub), Cfg.dexPadMode) { Cfg.dexPadMode = it })
+
         val sensLabel = Ui.text(this, "${s(R.string.set_sens)}: ${String.format(Locale.US, "%.1fx", Cfg.sens)}", 13.5f, Ui.TEXT, true)
         c3.addView(sensLabel)
         val sb = SeekBar(this)
@@ -1234,25 +1474,37 @@ class MainActivity : Activity() {
         })
         c3.addView(sb)
 
+        // Card 4: Permissions, Battery Optimization, One UI Guide
         val c4 = Ui.card(this, 14)
-        c4.addView(Ui.section(this, s(R.string.sec_storage)))
+        c4.addView(Ui.section(this, "System Permissions & One UI"))
         c4.addView(Ui.text(this, s(R.string.inbox_folder, Store.folder.absolutePath), 12.5f, Ui.MUTED))
         val sysRow = Ui.hbox(this)
         sysRow.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6))
-        sysRow.addView(Ui.weight(Ui.button(this, s(R.string.st_input), Ui.CARD2) {
+        sysRow.addView(Ui.weight(Ui.button(this, "Accessibility", Ui.CARD2) {
             try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) {}
         }))
-        sysRow.addView(Ui.weight(Ui.button(this, s(R.string.st_battery), Ui.CARD2) {
+        sysRow.addView(Ui.weight(Ui.button(this, "Draw Over Apps", Ui.CARD2) {
+            openOverlaySettings()
+        }))
+        c4.addView(sysRow)
+
+        val sysRow2 = Ui.hbox(this)
+        sysRow2.setPadding(0, 0, 0, Ui.dp(this, 6))
+        sysRow2.addView(Ui.weight(Ui.button(this, "Ignore Battery Opt.", Ui.CARD2) {
             try {
                 startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
             } catch (_: Exception) {
                 try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: Exception) {}
             }
         }))
-        c4.addView(sysRow)
+        sysRow2.addView(Ui.weight(Ui.button(this, "One UI Alive Guide", Ui.CARD2) {
+            showSamsungOneUiTips()
+        }))
+        c4.addView(sysRow2)
         c4.addView(Ui.divider(this))
-        c4.addView(Ui.text(this, "LocalDrop TV ${Cfg.VERSION}  ·  ${Build.MODEL}  ·  Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})", 12f, Ui.MUTED))
+        c4.addView(Ui.text(this, "LocalDrop TV Studio ${Cfg.VERSION}  ·  ${Build.MODEL}  ·  Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})", 12f, Ui.MUTED))
 
+        content.addView(c0)
         content.addView(Ui.grid2(this, listOf(c1, c2, c3, c4)))
     }
 

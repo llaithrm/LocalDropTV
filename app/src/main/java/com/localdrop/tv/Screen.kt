@@ -3,6 +3,7 @@ package com.localdrop.tv
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -12,15 +13,23 @@ import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.Display
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.net.Socket
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
 
 /**
- * Screen capture with MediaProjection. The newest picture is kept as a Bitmap;
- * every viewer encodes it to JPEG itself. A still screen produces no new pictures,
- * so it costs (almost) nothing - same idea as the Windows server.
+ * Module 2: MediaProjection + Root SurfaceControl Dual-Display Capture.
+ * Guarantees streaming ALWAYS follows DisplayController.state.displayId (ActiveDisplay):
+ *  - When RootBridge supports SurfaceControl (rooted Android 8/9 S8+), captures physical
+ *    Display 0 or DeX Display 1+ seamlessly via SurfaceControl.setDisplayLayerStack with
+ *    instant zero-prompt switching.
+ *  - Otherwise uses MediaProjection launched on the target ActiveDisplay, detecting revocation
+ *    or display changes and requesting re-consent cleanly.
  */
 object Screen {
     private var mp: MediaProjection? = null
@@ -30,7 +39,12 @@ object Screen {
     private var handler: Handler? = null
     private var appCtx: Context? = null
 
+    private var rootSocket: Socket? = null
+    @Volatile private var rootReaderRunning = false
+
     @Volatile var running = false
+        private set
+    @Volatile var mode = "none" // "root_surface_control" | "media_projection" | "none"
         private set
     @Volatile var captureDisplayId = Display.DEFAULT_DISPLAY
         private set
@@ -38,23 +52,175 @@ object Screen {
         private set
     @Volatile var realH = 0
         private set
+    @Volatile var revoked = false
+        private set
+    @Volatile var lastError: String = ""
+        private set
+
     private var dpi = 320
     @Volatile private var wantW = 1280
 
     private val lock = ReentrantLock()
     private val cond = lock.newCondition()
-    private var latest: Bitmap? = null
+    private var latestBmp: Bitmap? = null
+    private var latestJpeg: ByteArray? = null
+    private var latestJpegQ = 0
     private var seq = 0
 
+    @Volatile var onStatusChanged: (() -> Unit)? = null
+    @Volatile var onRevokedOrNeedsRegrant: ((Int) -> Unit)? = null
+
+    fun init(ctx: Context) {
+        appCtx = ctx.applicationContext
+        wantW = Cfg.streamMaxW()
+        RootBridge.onCaptureReady = { port ->
+            val st = DisplayController.state
+            if (Cfg.useRoot && (!running || mode == "root_surface_control")) {
+                startRootCapture(appCtx ?: ctx, st, port)
+            }
+        }
+        RootBridge.onCaptureError = { err ->
+            lastError = err
+            Cfg.lastError = "Capture: $err"
+            if (mode == "root_surface_control") {
+                stopRootCaptureOnly()
+            }
+            onStatusChanged?.invoke()
+        }
+    }
+
+    /** Starts capture automatically using Root SurfaceControl if available. */
+    fun ensureStartedForActiveDisplay(ctx: Context) {
+        appCtx = ctx.applicationContext
+        val st = DisplayController.state
+        if (Cfg.useRoot && RootBridge.startIfNeeded(false) && RootBridge.supportsSurfaceControl && RootBridge.capPort > 0) {
+            if (!running || mode != "root_surface_control" || captureDisplayId != st.displayId) {
+                startRootCapture(ctx, st, RootBridge.capPort)
+            }
+        }
+    }
+
+    fun onDisplayChanged(st: DisplayController.State) {
+        if (mode == "root_surface_control" && RootBridge.alive && RootBridge.capPort > 0) {
+            captureDisplayId = st.displayId
+            realW = st.width
+            realH = st.height
+            dpi = st.dpi
+            RootBridge.startCapture(
+                st.displayId, st.width, st.height, st.layerStack,
+                Cfg.streamMaxW(), Cfg.streamFps(), Cfg.streamJpegQ()
+            )
+            return
+        }
+        if (mp != null && captureDisplayId != st.displayId) {
+            lastError = "ActiveDisplay changed to ${st.displayId}; MediaProjection requires re-consent on that display"
+            Cfg.lastError = lastError
+            onRevokedOrNeedsRegrant?.invoke(st.displayId)
+        }
+    }
+
+    fun applyQuality() {
+        val nw = Cfg.streamMaxW()
+        wantW = nw
+        if (!running) return
+        if (mode == "root_surface_control" && RootBridge.alive) {
+            val st = DisplayController.state
+            RootBridge.startCapture(
+                st.displayId, st.width, st.height, st.layerStack,
+                nw, Cfg.streamFps(), Cfg.streamJpegQ()
+            )
+        } else {
+            handler?.post { build() }
+        }
+    }
+
+    // ------------------------------------------------------------------ Root SurfaceControl capture
     @Synchronized
-    fun start(ctx: Context, code: Int, data: Intent, displayId: Int = Display.DEFAULT_DISPLAY): Boolean {
+    fun startRootCapture(ctx: Context, st: DisplayController.State, port: Int): Boolean {
+        stopProjectionOnly()
+        stopRootCaptureOnly()
+        appCtx = ctx.applicationContext
+        captureDisplayId = st.displayId
+        realW = st.width
+        realH = st.height
+        dpi = st.dpi
+        wantW = Cfg.streamMaxW()
+        revoked = false
+        lastError = ""
+        mode = "root_surface_control"
+        running = true
+        rootReaderRunning = true
+
+        thread(isDaemon = true, name = "screen-root-reader") {
+            try {
+                val sock = Socket("127.0.0.1", port)
+                sock.tcpNoDelay = true
+                sock.soTimeout = 10_000
+                rootSocket = sock
+                val dis = DataInputStream(BufferedInputStream(sock.getInputStream(), 128 * 1024))
+                while (rootReaderRunning && running && mode == "root_surface_control") {
+                    val len = dis.readInt()
+                    val rw = dis.readInt()
+                    val rh = dis.readInt()
+                    val cw = dis.readInt()
+                    val ch = dis.readInt()
+                    val did = dis.readInt()
+                    if (len <= 0 || len > 16 * 1024 * 1024) break
+                    val buf = ByteArray(len)
+                    dis.readFully(buf)
+                    realW = rw.coerceAtLeast(1)
+                    realH = rh.coerceAtLeast(1)
+                    captureDisplayId = did
+                    lock.withLock {
+                        latestJpeg = buf
+                        latestJpegQ = Cfg.streamJpegQ()
+                        latestBmp = null // decode lazily when Bitmap needed
+                        seq++
+                        cond.signalAll()
+                    }
+                    val unused = cw + ch
+                }
+            } catch (e: Exception) {
+                if (rootReaderRunning) {
+                    lastError = "Root capture socket closed: ${e.message}"
+                }
+            } finally {
+                stopRootCaptureOnly()
+                if (mp == null) {
+                    running = false
+                    mode = "none"
+                }
+                onStatusChanged?.invoke()
+            }
+        }
+
+        RootBridge.startCapture(
+            st.displayId, st.width, st.height, st.layerStack,
+            wantW, Cfg.streamFps(), Cfg.streamJpegQ()
+        )
+        onStatusChanged?.invoke()
+        return true
+    }
+
+    private fun stopRootCaptureOnly() {
+        rootReaderRunning = false
+        try { RootBridge.stopCapture() } catch (_: Exception) {}
+        try { rootSocket?.close() } catch (_: Exception) {}
+        rootSocket = null
+    }
+
+    // ------------------------------------------------------------------ MediaProjection capture
+    @Synchronized
+    fun start(ctx: Context, code: Int, data: Intent, displayId: Int = DisplayController.state.displayId): Boolean {
         stop()
         appCtx = ctx.applicationContext
         captureDisplayId = displayId
         val mpm = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val p = try {
             mpm.getMediaProjection(code, data)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastError = "MediaProjection init failed: ${e.message}"
+            Cfg.lastError = lastError
             null
         } ?: return false
         val t = HandlerThread("screen-capture")
@@ -63,9 +229,27 @@ object Screen {
         ht = t
         handler = h
         mp = p
+        revoked = false
+        lastError = ""
+        mode = "media_projection"
+        wantW = Cfg.streamMaxW()
         p.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
-                h.post { stop() }
+                h.post {
+                    val wasRunning = running
+                    stopProjectionOnly()
+                    if (mode == "media_projection") {
+                        running = false
+                        mode = "none"
+                    }
+                    if (wasRunning) {
+                        revoked = true
+                        lastError = "MediaProjection stopped or revoked"
+                        Cfg.lastError = lastError
+                        onStatusChanged?.invoke()
+                        onRevokedOrNeedsRegrant?.invoke(DisplayController.state.displayId)
+                    }
+                }
             }
         }, h)
         running = true
@@ -74,43 +258,42 @@ object Screen {
             build()
             h.postDelayed(watch, 1000)
         }
+        onStatusChanged?.invoke()
         return true
     }
 
     @Synchronized
-    fun stop() {
-        if (!running && mp == null) return
-        running = false
+    private fun stopProjectionOnly() {
         handler?.removeCallbacksAndMessages(null)
-        try {
-            vd?.release()
-        } catch (_: Exception) {
-        }
-        try {
-            reader?.close()
-        } catch (_: Exception) {
-        }
+        try { vd?.release() } catch (_: Exception) {}
+        try { reader?.close() } catch (_: Exception) {}
         val p = mp
         mp = null
-        try {
-            p?.stop()
-        } catch (_: Exception) {
-        }
+        try { p?.stop() } catch (_: Exception) {}
         vd = null
         reader = null
         ht?.quitSafely()
         ht = null
         handler = null
-        lock.withLock {
-            latest = null
-            cond.signalAll()
-        }
     }
 
-    /** The phone rotated / the resolution changed: rebuild the capture surface. */
+    @Synchronized
+    fun stop() {
+        stopRootCaptureOnly()
+        stopProjectionOnly()
+        running = false
+        mode = "none"
+        lock.withLock {
+            latestBmp = null
+            latestJpeg = null
+            cond.signalAll()
+        }
+        onStatusChanged?.invoke()
+    }
+
     private val watch: Runnable = object : Runnable {
         override fun run() {
-            if (!running) return
+            if (!running || mode != "media_projection") return
             val w = realW
             val h = realH
             readReal()
@@ -127,9 +310,9 @@ object Screen {
         dpi = s[2]
     }
 
-    /** A second mirror of the screen drawn into [surface] (the H.264 encoder's input). */
     @Synchronized
     fun createDisplay(w: Int, h: Int, surface: android.view.Surface): VirtualDisplay? {
+        if (mode != "media_projection") return null
         val p = mp ?: return null
         return try {
             p.createVirtualDisplay("localdrop-h264", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null)
@@ -138,15 +321,18 @@ object Screen {
         }
     }
 
-    /** Viewers ask for a picture width (sharper when they zoom in). */
     fun requestWidth(w: Int) {
         val nw = w.coerceIn(320, 1920)
         if (nw == wantW) return
         wantW = nw
-        handler?.post { build() }
+        if (mode == "root_surface_control" && RootBridge.alive) {
+            val st = DisplayController.state
+            RootBridge.startCapture(st.displayId, st.width, st.height, st.layerStack, nw, Cfg.streamFps(), Cfg.streamJpegQ())
+        } else {
+            handler?.post { build() }
+        }
     }
 
-    /** Runs on the capture thread only. */
     private fun build() {
         val p = mp ?: return
         if (realW <= 0 || realH <= 0) return
@@ -165,7 +351,9 @@ object Screen {
                     "localdrop-tv", cw, ch, dpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, handler
                 )
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                lastError = "createVirtualDisplay failed: ${e.message}"
+                Cfg.lastError = lastError
                 null
             }
         } else {
@@ -173,19 +361,12 @@ object Screen {
             d.surface = r.surface
         }
         reader = r
-        try {
-            old?.close()
-        } catch (_: Exception) {
-        }
+        try { old?.close() } catch (_: Exception) {}
     }
 
     private fun onImage(r: ImageReader) {
         if (r !== reader) return
-        val img = try {
-            r.acquireLatestImage()
-        } catch (_: Exception) {
-            null
-        } ?: return
+        val img = try { r.acquireLatestImage() } catch (_: Exception) { null } ?: return
         try {
             val pl = img.planes[0]
             val ps = pl.pixelStride
@@ -197,7 +378,8 @@ object Screen {
             b.copyPixelsFromBuffer(pl.buffer)
             val fin = if (bw != w) Bitmap.createBitmap(b, 0, 0, w, h) else b
             lock.withLock {
-                latest = fin
+                latestBmp = fin
+                latestJpeg = null
                 seq++
                 cond.signalAll()
             }
@@ -207,18 +389,36 @@ object Screen {
         }
     }
 
-    class Frame(val seq: Int, val bmp: Bitmap)
+    class Frame(val seq: Int, val bmp: Bitmap, val rawJpeg: ByteArray? = null, val rawQ: Int = 0)
 
-    fun current(): Frame? = lock.withLock { latest?.let { Frame(seq, it) } }
+    private fun materializeFrame(): Frame? {
+        val s = seq
+        var b = latestBmp
+        val j = latestJpeg
+        if (b == null && j != null) {
+            b = BitmapFactory.decodeByteArray(j, 0, j.size) ?: return null
+            latestBmp = b
+        }
+        val bmpNonNull = b ?: return null
+        return Frame(s, bmpNonNull, j, latestJpegQ)
+    }
+
+    fun current(): Frame? = lock.withLock { materializeFrame() }
 
     /** Waits for a picture newer than [after]; null on timeout. */
     fun next(after: Int, timeoutMs: Long): Frame? = lock.withLock {
         var left = TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-        while (running && (latest == null || seq == after)) {
+        while (running && ((latestBmp == null && latestJpeg == null) || seq == after)) {
             if (left <= 0) return@withLock null
             left = cond.awaitNanos(left)
         }
-        latest?.let { Frame(seq, it) }
+        materializeFrame()
+    }
+
+    fun jpeg(f: Frame, quality: Int): ByteArray {
+        val rj = f.rawJpeg
+        if (rj != null && Math.abs(f.rawQ - quality) <= 15) return rj
+        return jpeg(f.bmp, quality)
     }
 
     fun jpeg(b: Bitmap, quality: Int): ByteArray {

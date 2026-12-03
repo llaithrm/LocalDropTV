@@ -131,11 +131,39 @@ class H264Session(
         val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         var surface: android.view.Surface? = null
         var vd: android.hardware.display.VirtualDisplay? = null
+        @Volatile var feederAlive = true
+        var feederThread: Thread? = null
         try {
             enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             surface = enc.createInputSurface()
             enc.start()
-            vd = Screen.createDisplay(w, h, surface) ?: throw IllegalStateException("no display")
+            vd = Screen.createDisplay(w, h, surface)
+            if (vd == null) {
+                val encSurface = surface
+                feederThread = Thread({
+                    var lastSeq = -1
+                    val dst = android.graphics.Rect(0, 0, w, h)
+                    while (alive && feederAlive && Screen.running && !restart) {
+                        val f = Screen.next(lastSeq, 250) ?: Screen.current() ?: continue
+                        lastSeq = f.seq
+                        try {
+                            val c = encSurface.lockCanvas(null)
+                            if (c != null) {
+                                try {
+                                    c.drawBitmap(f.bmp, null, dst, null)
+                                } finally {
+                                    encSurface.unlockCanvasAndPost(c)
+                                }
+                            }
+                        } catch (_: Exception) {
+                            break
+                        }
+                    }
+                }, "h264-bmp-feed").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
             val info = MediaCodec.BufferInfo()
             var lastCheck = System.currentTimeMillis()
             while (alive && Screen.running && !restart) {
@@ -168,6 +196,11 @@ class H264Session(
         } catch (e: Exception) {
             if (alive) Thread.sleep(300)
         } finally {
+            feederAlive = false
+            try {
+                feederThread?.interrupt()
+            } catch (_: Exception) {
+            }
             try {
                 vd?.release()
             } catch (_: Exception) {

@@ -44,11 +44,18 @@ class Req(
     }
 }
 
-class HttpServer(private val port: Int, private val handler: (Req) -> Unit) {
+class HttpServer(
+    private val initialPort: Int,
+    private val autoIncrement: Boolean = true,
+    private val onBound: ((Int) -> Unit)? = null,
+    private val handler: (Req) -> Unit,
+) {
     @Volatile private var ss: ServerSocket? = null
     @Volatile var running = false
         private set
     @Volatile var error: String = ""
+        private set
+    @Volatile var boundPort: Int = initialPort
         private set
 
     fun start() {
@@ -56,9 +63,29 @@ class HttpServer(private val port: Int, private val handler: (Req) -> Unit) {
         running = true
         thread(name = "http-accept", isDaemon = true) {
             try {
-                val s = ServerSocket()
-                s.reuseAddress = true
-                s.bind(InetSocketAddress(port), 64)
+                var s: ServerSocket? = null
+                var p = initialPort.coerceIn(1024, 65535)
+                var lastEx: Exception? = null
+                val maxTries = if (autoIncrement) 20 else 1
+                for (attempt in 0 until maxTries) {
+                    val tryPort = ((p + attempt - 1024) % (65535 - 1024)) + 1024
+                    try {
+                        val cand = ServerSocket()
+                        cand.reuseAddress = true
+                        cand.bind(InetSocketAddress(tryPort), 64)
+                        s = cand
+                        boundPort = tryPort
+                        Cfg.activePort = tryPort
+                        if (attempt > 0) {
+                            Cfg.lastError = "Port $initialPort busy, bound to $tryPort"
+                        }
+                        onBound?.invoke(tryPort)
+                        break
+                    } catch (e: Exception) {
+                        lastEx = e
+                    }
+                }
+                if (s == null) throw (lastEx ?: IllegalStateException("Bind failed"))
                 ss = s
                 error = ""
                 while (running) {
@@ -66,7 +93,10 @@ class HttpServer(private val port: Int, private val handler: (Req) -> Unit) {
                     thread(isDaemon = true) { serve(c) }
                 }
             } catch (e: Exception) {
-                if (running) error = e.toString()
+                if (running) {
+                    error = e.toString()
+                    Cfg.lastError = "HTTP server: ${e.message ?: e}"
+                }
             } finally {
                 running = false
             }

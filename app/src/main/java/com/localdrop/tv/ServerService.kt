@@ -7,19 +7,31 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.view.Display
+import org.json.JSONObject
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 
-/** Keeps the server alive in the background (foreground service + notification). */
+/**
+ * Module 4: Persistent Foreground Service + 5s Watchdog + Network/IP Watcher + Auto-Restart.
+ */
 class ServerService : Service() {
     companion object {
         const val ACT_START = "start"
+        const val ACT_RESTART = "restart"
         const val ACT_PROJ = "projection"
         const val ACT_STOP = "stop"
+        const val ACT_SHOW_QR = "show_qr"
         const val EXTRA_CODE = "code"
         const val EXTRA_DATA = "data"
         const val EXTRA_DISPLAY = "display_id"
@@ -27,9 +39,35 @@ class ServerService : Service() {
 
         @Volatile var http: HttpServer? = null
             private set
+        @Volatile var serviceAlive = false
+            private set
+        @Volatile var intentionalStop = false
+            private set
+        @Volatile var wsClientsCount = 0
+        @Volatile private var inst: ServerService? = null
 
         fun start(ctx: Context, i: Intent) {
+            Cfg.init(ctx)
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
+        }
+
+        fun updateNotificationNow() {
+            inst?.refreshNotification()
+        }
+
+        fun broadcastStatus() {
+            val st = DisplayController.state
+            Api.broadcastWs(st.toJson()
+                .put("ip", Util.ip())
+                .put("port", Cfg.activePort)
+                .put("clients", wsClientsCount)
+                .put("quality", Cfg.qualityName())
+                .put("default_input", Cfg.defaultInputMode)
+                .put("root", RootBridge.alive)
+                .put("set_display_id", RootBridge.supportsDisplayId)
+                .put("capture_mode", Screen.mode)
+                .put("screen", Screen.running)
+                .put("error", Cfg.lastError))
         }
     }
 
@@ -40,51 +78,176 @@ class ServerService : Service() {
     private var wifi: WifiManager.WifiLock? = null
     private var mcast: WifiManager.MulticastLock? = null
 
+    private var watchdogExec: ScheduledExecutorService? = null
+    private var cm: ConnectivityManager? = null
+    private var netCb: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile private var lastIp = ""
+    @Volatile private var lastNotifSig = ""
+
+    private val displayCb: (DisplayController.State, Boolean) -> Unit = { st, changed ->
+        if (changed) {
+            Input.onDisplayChanged(st)
+            Screen.onDisplayChanged(st)
+            StudioOverlay.onDisplayChanged()
+            QrOverlayManager.refreshIfShowing()
+            Api.broadcastWs(st.toJson()
+                .put("ip", Util.ip())
+                .put("port", Cfg.activePort)
+                .put("clients", wsClientsCount))
+            refreshNotification()
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onCreate() {
+        super.onCreate()
+        inst = this
+        serviceAlive = true
         Cfg.init(this)
         Store.init(this)
         Db.init(this)
+        DisplayController.init(this)
+        RootBridge.init(this)
+        Screen.init(this)
         Input.init(this)
+        QrOverlayManager.init(this)
+        StudioOverlay.init(this)
+
+        DisplayController.addListener(displayCb)
+        Input.onError = { err ->
+            Api.broadcastWs(JSONObject().put("type", "error").put("error", err))
+        }
+        Screen.onStatusChanged = {
+            broadcastStatus()
+            refreshNotification()
+        }
+        Screen.onRevokedOrNeedsRegrant = { targetDid ->
+            Api.broadcastWs(JSONObject().put("type", "screen_error").put("display", targetDid).put("error", Screen.lastError))
+            refreshNotification()
+        }
+        CommandRouter.onServerRestartRequested = {
+            restartHttpAndDiscovery()
+        }
+        CommandRouter.onDisplayModeChanged = {
+            broadcastStatus()
+            refreshNotification()
+        }
+        registerNetworkWatcher()
+        startWatchdogLoop()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        Cfg.init(this)
         startForeground(1, notification())
+
         when (intent?.action) {
             ACT_STOP -> {
+                intentionalStop = true
+                WatchdogReceiver.cancel(this)
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACT_SHOW_QR -> {
+                QrOverlayManager.showEverywhere(this)
+                if (Cfg.serverEnabled) startServerIfNeeded()
+                return START_STICKY
+            }
+            ACT_RESTART -> {
+                intentionalStop = false
+                restartHttpAndDiscovery()
+                return START_STICKY
+            }
             ACT_PROJ -> {
+                intentionalStop = false
                 val code = intent.getIntExtra(EXTRA_CODE, 0)
-                val did = intent.getIntExtra(EXTRA_DISPLAY, android.view.Display.DEFAULT_DISPLAY)
+                val did = intent.getIntExtra(EXTRA_DISPLAY, DisplayController.state.displayId)
                 @Suppress("DEPRECATION")
                 val data = intent.getParcelableExtra<Intent>(EXTRA_DATA)
                 if (data != null) Screen.start(this, code, data, did)
             }
         }
-        startServer()
+
+        if (!Cfg.serverEnabled) {
+            intentionalStop = true
+            WatchdogReceiver.cancel(this)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        intentionalStop = false
+        startServerIfNeeded()
+        StudioOverlay.syncKeepScreenOn()
+        if (Cfg.watchdogEnabled) WatchdogReceiver.scheduleNext(this, 15_000L)
         return START_STICKY
     }
 
-    private fun startServer() {
-        if (http?.running == true) return
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (!intentionalStop && Cfg.serverEnabled && Cfg.watchdogEnabled) {
+            WatchdogReceiver.scheduleNext(applicationContext, 1000L)
+        }
+    }
+
+    private fun startServerIfNeeded() {
+        lastIp = Util.ip()
+        if (http?.running == true) {
+            refreshNotification()
+            return
+        }
         val api = Api(applicationContext)
-        val s = HttpServer(Cfg.PORT) { api.handle(it) }
+        val wanted = Cfg.port
+        val s = HttpServer(wanted, autoIncrement = true, onBound = { actualPort ->
+            Cfg.activePort = actualPort
+            reRegisterDiscovery()
+            QrOverlayManager.refreshIfShowing()
+            refreshNotification()
+            broadcastStatus()
+        }) { api.handle(it) }
         s.start()
         http = s
 
+        reRegisterDiscovery()
+        acquireLocks()
+
+        // Try starting privileged root daemon + SurfaceControl capture on background thread
+        Thread({
+            if (Cfg.useRoot && RootBridge.startIfNeeded(false)) {
+                Screen.ensureStartedForActiveDisplay(applicationContext)
+                broadcastStatus()
+                refreshNotification()
+            }
+        }, "root-init").apply { isDaemon = true; start() }
+    }
+
+    private fun restartHttpAndDiscovery() {
+        http?.stop()
+        http = null
+        startServerIfNeeded()
+    }
+
+    private fun reRegisterDiscovery() {
         mdns?.shutdown()
         mdns = Mdns(Cfg.mdnsHost()).also { it.start() }
+        try { nsdListener?.let { nsd?.unregisterService(it) } } catch (_: Exception) {}
         registerNsd()
+    }
 
+    private fun acquireLocks() {
         try {
-            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "localdrop:server").also { it.acquire() }
-            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            @Suppress("DEPRECATION")
-            wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "localdrop:wifi").also { it.acquire() }
-            mcast = wm.createMulticastLock("localdrop:mdns").also {
-                it.setReferenceCounted(false)
-                it.acquire()
+            if (wake == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "localdrop:server").also { it.acquire() }
+            }
+            if (wifi == null || mcast == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                @Suppress("DEPRECATION")
+                wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "localdrop:wifi").also { it.acquire() }
+                mcast = wm.createMulticastLock("localdrop:mdns").also {
+                    it.setReferenceCounted(false)
+                    it.acquire()
+                }
             }
         } catch (_: Exception) {
         }
@@ -96,7 +259,7 @@ class ServerService : Service() {
             val info = NsdServiceInfo()
             info.serviceName = "LocalDrop " + Cfg.name
             info.serviceType = "_http._tcp."
-            info.port = Cfg.PORT
+            info.port = Cfg.activePort
             val l = object : NsdManager.RegistrationListener {
                 override fun onServiceRegistered(si: NsdServiceInfo?) {}
                 override fun onRegistrationFailed(si: NsdServiceInfo?, err: Int) {}
@@ -111,29 +274,105 @@ class ServerService : Service() {
         }
     }
 
+    // ------------------------------------------------------------------ 5s Watchdog + Network Observer
+    private fun startWatchdogLoop() {
+        watchdogExec?.shutdownNow()
+        val ex = Executors.newSingleThreadScheduledExecutor()
+        watchdogExec = ex
+        ex.scheduleAtFixedRate({
+            try {
+                if (!Cfg.serverEnabled || intentionalStop) return@scheduleAtFixedRate
+                if (Cfg.watchdogEnabled && http?.running != true) {
+                    Cfg.lastError = "Watchdog restarted stopped HTTP server"
+                    startServerIfNeeded()
+                }
+                val ipNow = Util.ip()
+                if (ipNow != lastIp) {
+                    onNetworkIpChanged(ipNow)
+                }
+                if (Cfg.watchdogEnabled && Cfg.useRoot && !RootBridge.alive && !RootBridge.lastError.contains("denied", true)) {
+                    if (RootBridge.startIfNeeded(false)) {
+                        Screen.ensureStartedForActiveDisplay(applicationContext)
+                    }
+                }
+                if (Cfg.watchdogEnabled && RootBridge.alive && RootBridge.supportsSurfaceControl && !Screen.running) {
+                    Screen.ensureStartedForActiveDisplay(applicationContext)
+                }
+                refreshNotification()
+            } catch (_: Exception) {
+            }
+        }, 5, 5, TimeUnit.SECONDS)
+    }
+
+    private fun registerNetworkWatcher() {
+        try {
+            val c = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm = c
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = checkIp()
+                override fun onLost(network: Network) = checkIp()
+                override fun onCapabilitiesChanged(network: Network, nc: android.net.NetworkCapabilities) = checkIp()
+                private fun checkIp() {
+                    val ipNow = Util.ip()
+                    if (ipNow != lastIp) onNetworkIpChanged(ipNow)
+                }
+            }
+            netCb = cb
+            if (Build.VERSION.SDK_INT >= 24) {
+                c.registerDefaultNetworkCallback(cb)
+            } else {
+                c.registerNetworkCallback(NetworkRequest.Builder().build(), cb)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun onNetworkIpChanged(newIp: String) {
+        lastIp = newIp
+        reRegisterDiscovery()
+        QrOverlayManager.refreshIfShowing()
+        refreshNotification()
+        Api.broadcastWs(JSONObject()
+            .put("type", "network")
+            .put("ip", newIp)
+            .put("port", Cfg.activePort)
+            .put("url", "http://$newIp:${Cfg.activePort}"))
+    }
+
     override fun onDestroy() {
+        serviceAlive = false
+        if (inst === this) inst = null
+        DisplayController.removeListener(displayCb)
+        try { netCb?.let { cm?.unregisterNetworkCallback(it) } } catch (_: Exception) {}
+        watchdogExec?.shutdownNow()
+        watchdogExec = null
         http?.stop()
         http = null
         Screen.stop()
         mdns?.shutdown()
         mdns = null
-        try {
-            nsdListener?.let { nsd?.unregisterService(it) }
-        } catch (_: Exception) {
-        }
-        try {
-            wake?.release()
-        } catch (_: Exception) {
-        }
-        try {
-            wifi?.release()
-        } catch (_: Exception) {
-        }
-        try {
-            mcast?.release()
-        } catch (_: Exception) {
+        try { nsdListener?.let { nsd?.unregisterService(it) } } catch (_: Exception) {}
+        try { wake?.release() } catch (_: Exception) {}
+        try { wifi?.release() } catch (_: Exception) {}
+        try { mcast?.release() } catch (_: Exception) {}
+        if (!intentionalStop && Cfg.serverEnabled && Cfg.watchdogEnabled) {
+            WatchdogReceiver.scheduleNext(applicationContext, 1000L)
         }
         super.onDestroy()
+    }
+
+    private fun refreshNotification() {
+        val ip = Util.ip()
+        val port = Cfg.activePort
+        val st = DisplayController.state
+        val sig = "$ip:$port|${st.mode}|${st.displayId}|$wsClientsCount|${Screen.running}"
+        if (sig == lastNotifSig) return
+        lastNotifSig = sig
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(1, notification())
+        } catch (_: Exception) {
+        }
     }
 
     private fun notification(): Notification {
@@ -141,14 +380,30 @@ class ServerService : Service() {
         if (Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(NotificationChannel(CH, getString(R.string.notif_channel), NotificationManager.IMPORTANCE_LOW))
         }
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0))
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), piFlags)
+        val showQrPi = PendingIntent.getService(
+            this, 2,
+            Intent(this, ServerService::class.java).setAction(ACT_SHOW_QR),
+            piFlags,
+        )
+
+        val ip = Util.ip()
+        val port = Cfg.activePort
+        val st = DisplayController.state
+        val title = "Studio Server Running - $ip:$port"
+        val text = "Mode: ${st.mode.uppercase()} (Display ${st.displayId}, ${st.width}×${st.height})  ·  Clients: $wsClientsCount"
+
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CH) else @Suppress("DEPRECATION") Notification.Builder(this)
-        return b.setSmallIcon(R.drawable.ic_app)
-            .setContentTitle(getString(R.string.notif_title))
-            .setContentText("http://${Util.ip()}:${Cfg.PORT}  |  ${Cfg.mdnsHost()}")
+        b.setSmallIcon(R.drawable.ic_app)
+            .setContentTitle(title)
+            .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
-            .build()
+        if (Build.VERSION.SDK_INT >= 20) {
+            @Suppress("DEPRECATION")
+            b.addAction(0, "Show QR", showQrPi)
+        }
+        return b.build()
     }
 }

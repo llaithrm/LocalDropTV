@@ -790,6 +790,76 @@ input[type=checkbox]{accent-color:var(--brand)}
           <button class="btn sm" onclick="sendMedia('next')">⏭ التالي</button>
         </div>
       </div>
+      <div class="clip-box" id="studioDeck">
+        <style>
+          .st-sec{background:rgba(255,255,255,.03);border:1px solid rgba(148,163,184,.18);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px;margin-top:8px}
+          .st-hd{display:flex;align-items:center;justify-content:space-between;font-weight:800;font-size:13px;color:#e2e8f0}
+          .st-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+          .st-row select,.st-row input{flex:1;min-width:130px;background:#0f172a;color:#e2e8f0;border:1px solid rgba(148,163,184,.25);border-radius:8px;padding:7px 9px;font-size:12.5px}
+          .st-pill{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;font-size:11.5px;font-weight:700;background:#0f172a;border:1px solid rgba(56,189,248,.35);color:#38bdf8}
+          .st-err{color:#f59e0b;font-size:11.5px;display:none}
+          .fs-disp{font-size:11px;font-weight:800;padding:3px 8px;border-radius:999px;background:rgba(14,165,233,.18);color:#38bdf8;border:1px solid rgba(56,189,248,.35);white-space:nowrap}
+        </style>
+        <div class="st-hd">
+          <span>📺 TV Studio Live State (Auto Server Sync)</span>
+          <span class="st-pill" id="studioLivePill">Connecting...</span>
+        </div>
+        <div id="studioLiveDetail" style="font-size:11.5px;color:var(--muted)">Waiting for Server display telemetry...</div>
+        <div class="st-err" id="studioErrTxt"></div>
+
+        <div class="st-sec">
+          <div class="st-hd"><span>1️⃣ [Control: Mouse / Touch]</span></div>
+          <div class="st-row">
+            <button class="btn primary sm" onclick="openRemoteOverlay('rdp');setRdpTouchMode('pointer')">🖱️ Screen + Mouse</button>
+            <button class="btn primary sm" onclick="openRemoteOverlay('rdp');setRdpTouchMode('direct')">👆 Screen + Touch</button>
+            <button class="btn sm" onclick="openRemoteOverlay('mouse')">🖲️ Touchpad Only</button>
+          </div>
+        </div>
+
+        <div class="st-sec">
+          <div class="st-hd"><span>2️⃣ [Studio: Open App / Photos / Video / Overlay]</span></div>
+          <div class="st-row">
+            <select id="stAppSel" onchange="if(this.value)$('#stAppPkg').value=this.value"><option value="">-- Select App --</option></select>
+            <input id="stAppPkg" placeholder="Package e.g. com.google.android.youtube">
+            <button class="btn primary sm" onclick="studioOpenApp()">🚀 Open App</button>
+          </div>
+          <div class="st-row">
+            <select id="stImgSel" onchange="if(this.value)$('#stImgUrl').value=this.value"><option value="">-- Inbox Photos --</option></select>
+            <input id="stImgUrl" placeholder="Photo filename or http:// URL">
+            <button class="btn primary sm" onclick="studioOpenPhoto()">🖼️ Open Photo</button>
+            <button class="btn sm" onclick="studioMedia('prev')">⏮</button>
+            <button class="btn sm" onclick="studioMedia('next')">⏭</button>
+          </div>
+          <div class="st-row">
+            <select id="stVidSel" onchange="if(this.value)$('#stVidUrl').value=this.value"><option value="">-- Inbox Videos --</option></select>
+            <input id="stVidUrl" placeholder="Video filename or mp4/http URL">
+            <button class="btn primary sm" onclick="studioPlayVideo()">🎬 Play Video</button>
+            <button class="btn sm" onclick="studioMedia('playpause')">⏯</button>
+            <button class="btn sm" onclick="studioMedia('stop')">⏹</button>
+          </div>
+          <div class="st-row">
+            <input id="stOvTitle" placeholder="Lower Third Title">
+            <input id="stOvSub" placeholder="Subtitle / Ticker">
+            <button class="btn primary sm" onclick="studioShowOverlay(true)">📢 Show Overlay</button>
+            <button class="btn sm" onclick="studioShowOverlay(false)">✕ Hide</button>
+          </div>
+        </div>
+
+        <div class="st-sec">
+          <div class="st-hd"><span>3️⃣ [Settings: Quality, QR, Restart Server]</span></div>
+          <div class="st-row">
+            <button class="btn sm" id="stQLow" onclick="studioSetQuality('low')">⚡ Low (640p)</button>
+            <button class="btn sm" id="stQMed" onclick="studioSetQuality('medium')">⚖️ Medium (1280p)</button>
+            <button class="btn sm" id="stQHigh" onclick="studioSetQuality('high')">💎 High (1920p)</button>
+          </div>
+          <div class="st-row">
+            <button class="btn sm" onclick="studioCmd('show_qr')">📷 Show QR on TV/Phone</button>
+            <button class="btn sm" onclick="studioCmd('restart_server')">↻ Restart Server</button>
+            <button class="btn sm" onclick="studioCmd('get_status')">🔄 Refresh Status</button>
+          </div>
+        </div>
+      </div>
+
       <div class="clip-box">
         <div style="display:flex;align-items:center;justify-content:space-between;font-weight:800;font-size:13px">
           <span>📋 النسخ واللصق بين الأجهزة</span>
@@ -821,6 +891,7 @@ input[type=checkbox]{accent-color:var(--brand)}
       <button data-mode="mouse" class="on" title="لوحة اللمس">🖱️<span>ماوس</span></button>
       <button data-mode="rdp" title="شاشة الحاسوب">🖥️<span>شاشة</span></button>
     </div>
+    <span class="fs-disp" id="fsDispBadge">AUTO</span>
     <button class="fs-stat" id="fsStat" onclick="triggerSelfHeal(true)" title="حالة الاتصال - اضغط لإعادة الاتصال"><i class="sd"></i><b id="fsStatTxt">...</b></button>
     <button class="fs-ibtn" id="fsKbBtn" onclick="toggleFsKb()" title="كيبورد مباشر">⌨️</button>
     <button class="fs-ibtn" id="fsToolsBtn" onclick="toggleSheet()" title="الأدوات والإعدادات">⚙️</button>
@@ -875,11 +946,19 @@ input[type=checkbox]{accent-color:var(--brand)}
           <button class="fs-row" data-a="suggest"><span class="ic">💬</span><span class="tx"><b>اقتراحات الكيبورد</b><small>الاقتراحات والتصحيح التلقائي أثناء الكتابة</small></span><i class="sw"></i></button>
           <button class="fs-row" id="fsDexPadRow" data-a="dexpad" hidden><span class="ic">🖥️</span><span class="tx"><b>وضع ماوس DeX (Android 9)</b><small>يحرك مؤشر DeX عبر لوحة لمس الهاتف</small></span><i class="sw"></i></button>
         </div>
-        <h4>⚡ إجراءات سريعة</h4>
+        <h4>⚡ إجراءات الاستوديو والسيرفر</h4>
         <div class="fs-acts">
           <button class="fs-act" data-a="paste">📋 لصق النص</button>
           <button class="fs-act" data-a="apps">🚀 التطبيقات والاختصارات</button>
           <button class="fs-act r-only" data-a="refresh">↻ تحديث البث</button>
+          <button class="fs-act" onclick="studioCmd('show_qr')">📷 إظهار QR على الشاشة</button>
+          <button class="fs-act" onclick="studioCmd('restart_server')">🔄 إعادة تشغيل السيرفر</button>
+        </div>
+        <h4>📺 اختصار الاستوديو</h4>
+        <div class="fs-acts">
+          <button class="fs-act" onclick="toggleSheet(false);studioOpenPhoto()">🖼️ فتح آخر صورة</button>
+          <button class="fs-act" onclick="toggleSheet(false);studioPlayVideo()">🎬 تشغيل آخر فيديو</button>
+          <button class="fs-act" onclick="toggleSheet(false);studioShowOverlay(false)">✕ إخفاء الشريط السفلي</button>
         </div>
       </div>
     </div>
@@ -1346,6 +1425,88 @@ $('#gEnd').onclick=async()=>{
 $('#qrTarget').addEventListener('click',e=>{const b=e.target.closest('button[data-q]');if(!b)return;qrTarget=b.dataset.q;store.set('ld_qr_target',qrTarget);drawQr()});
 
 let isAndroidHost=false,hostSw=1920,hostSh=1080,dexPadOn=false,androidApps=[];
+const STUDIO_STATE={mode:'phone',display:0,width:1080,height:1920,quality:'medium',defaultInput:'mouse',root:false,setDisplayId:false,capture:'none',clients:0,error:''};
+let userChoseTouchMode=false;
+
+function updateStudioUI(p){
+  if(p){
+    if(p.mode!==undefined)STUDIO_STATE.mode=p.mode;
+    if(p.display!==undefined)STUDIO_STATE.display=p.display;
+    else if(p.display_id!==undefined)STUDIO_STATE.display=p.display_id;
+    if(p.width>0)STUDIO_STATE.width=p.width;
+    else if(p.sw>0)STUDIO_STATE.width=p.sw;
+    if(p.height>0)STUDIO_STATE.height=p.height;
+    else if(p.sh>0)STUDIO_STATE.height=p.sh;
+    if(p.quality)STUDIO_STATE.quality=p.quality;
+    if(p.default_input)STUDIO_STATE.defaultInput=p.default_input;
+    if(p.root!==undefined)STUDIO_STATE.root=!!p.root;
+    if(p.set_display_id!==undefined)STUDIO_STATE.setDisplayId=!!p.set_display_id;
+    if(p.capture_mode)STUDIO_STATE.capture=p.capture_mode;
+    if(p.clients!==undefined)STUDIO_STATE.clients=p.clients;
+    if(p.error!==undefined)STUDIO_STATE.error=p.error||'';
+  }
+  const st=STUDIO_STATE;
+  const label=(st.mode==='dex'?'🖥️ DeX':'📱 Phone')+' · D'+st.display+' ('+st.width+'×'+st.height+')';
+  if($('#studioLivePill'))$('#studioLivePill').textContent=label;
+  if($('#fsDispBadge'))$('#fsDispBadge').textContent=(st.mode==='dex'?'DeX':'Phone')+' D'+st.display;
+  if($('#studioLiveDetail'))$('#studioLiveDetail').textContent='Input: '+st.defaultInput+' · Quality: '+st.quality+' · Root: '+(st.root?'uid=0 (setDisplayId='+st.setDisplayId+')':'OFF')+' · Capture: '+st.capture+' · Clients: '+st.clients;
+  const errEl=$('#studioErrTxt');
+  if(errEl){errEl.textContent=st.error?'⚠️ '+st.error:'';errEl.style.display=st.error?'block':'none'}
+  if($('#stQLow'))$('#stQLow').classList.toggle('primary',st.quality==='low');
+  if($('#stQMed'))$('#stQMed').classList.toggle('primary',st.quality==='medium');
+  if($('#stQHigh'))$('#stQHigh').classList.toggle('primary',st.quality==='high');
+}
+
+function syncStudioMediaLists(){
+  const imgSel=$('#stImgSel'),vidSel=$('#stVidSel');
+  if(!Array.isArray(allFiles))return;
+  if(imgSel){
+    const prev=imgSel.value;
+    const imgs=allFiles.filter(f=>f.is_image||/\.(jpe?g|png|webp|gif|bmp)$/i.test(f.name||''));
+    imgSel.innerHTML='<option value="">-- Inbox Photos ('+imgs.length+') --</option>'+imgs.map(f=>`<option value="${esc(f.name)}">${esc(f.name)}</option>`).join('');
+    if(prev)imgSel.value=prev;
+  }
+  if(vidSel){
+    const prev=vidSel.value;
+    const vids=allFiles.filter(f=>f.category==='video'||/\.(mp4|mkv|webm|mov|avi|m4v|3gp)$/i.test(f.name||''));
+    vidSel.innerHTML='<option value="">-- Inbox Videos ('+vids.length+') --</option>'+vids.map(f=>`<option value="${esc(f.name)}">${esc(f.name)}</option>`).join('');
+    if(prev)vidSel.value=prev;
+  }
+}
+
+window.studioCmd=async(action,params)=>{
+  const payload=Object.assign({action},params||{});
+  if(RI.open&&RI.ws&&RI.ws.readyState===1){
+    RI.ws.send(JSON.stringify(payload));
+  }else{
+    try{
+      const r=await api('/api/studio/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      if(r.ok){
+        const d=await r.json();
+        if(d.action==='get_status')updateStudioUI(d);
+        if(!d.ok&&d.error)toast('⚠️ '+d.error,3200);
+      }
+    }catch(e){}
+  }
+  vib(6);
+};
+window.studioOpenApp=()=>{const pkg=(($('#stAppPkg')&&$('#stAppPkg').value)||'').trim();if(!pkg){toast('Enter package name or select an app');return}studioCmd('open_app',{package:pkg});toast('🚀 Opening '+pkg)};
+window.studioOpenPhoto=()=>{let img=(($('#stImgUrl')&&$('#stImgUrl').value)||'').trim();if(!img&&$('#stImgSel')&&$('#stImgSel').options[1])img=$('#stImgSel').options[1].value;studioCmd('open_gallery',{image:img});toast('🖼️ Opening Gallery on TV')};
+window.studioPlayVideo=()=>{let url=(($('#stVidUrl')&&$('#stVidUrl').value)||'').trim();if(!url&&$('#stVidSel')&&$('#stVidSel').options[1])url=$('#stVidSel').options[1].value;studioCmd('play_video',{url});toast('🎬 Playing Video on TV')};
+window.studioMedia=cmd=>studioCmd('media_control',{command:cmd});
+window.studioShowOverlay=visible=>{
+  const title=(($('#stOvTitle')&&$('#stOvTitle').value)||'').trim();
+  const subtitle=(($('#stOvSub')&&$('#stOvSub').value)||'').trim();
+  studioCmd(visible?'show_overlay':'hide_overlay',{visible:!!visible,title,subtitle});
+  toast(visible?'📢 Overlay shown on TV':'✕ Overlay hidden');
+};
+window.studioSetQuality=q=>{
+  const map={low:'fast',medium:'bal',high:'hd'};
+  if(map[q]&&RDP_PRESETS[map[q]])setRdpPreset(map[q]);
+  studioCmd('set_quality',{quality:q});
+  STUDIO_STATE.quality=q;updateStudioUI();
+  toast('Stream Quality: '+q.toUpperCase());
+};
 
 async function loadPingMeta(){
   try{
@@ -1356,6 +1517,10 @@ async function loadPingMeta(){
     if(p.sw>0)hostSw=p.sw;
     if(p.sh>0)hostSh=p.sh;
     dexPadOn=!!p.dex_pad;
+    updateStudioUI(p);
+    if(!userChoseTouchMode&&p.default_input){
+      setRdpTouchMode(p.default_input==='touch'?'direct':'pointer',true);
+    }
     applyHostPlatform(p);
   }catch(e){}
 }
@@ -1405,6 +1570,12 @@ async function loadAndroidApps(){
   }catch(e){}
 }
 window.renderAndroidApps=()=>{
+  const appSel=$('#stAppSel');
+  if(appSel&&androidApps.length){
+    const prev=appSel.value;
+    appSel.innerHTML='<option value="">-- Installed Apps ('+androidApps.length+') --</option>'+androidApps.map(a=>`<option value="${esc(a.pkg)}">${esc(a.name)} (${esc(a.pkg)})</option>`).join('');
+    if(prev)appSel.value=prev;
+  }
   const grid=$('#androidAppsGrid');if(!grid)return;
   const q=(($('#appFilterInp')&&$('#appFilterInp').value)||'').trim().toLowerCase();
   const list=androidApps.filter(a=>!q||(a.name||'').toLowerCase().includes(q)||(a.pkg||'').toLowerCase().includes(q));
@@ -2061,6 +2232,7 @@ function updateDock(){
 }
 function setRdpTouchMode(m,quiet){
   if(!TOUCH_MODES[m])m='pointer';
+  if(!quiet)userChoseTouchMode=true;
   rdpTouchMode=m;rdpDirectTouch=m==='direct';store.set('ld_rdp_touch',m);
   if(m==='pointer'){CUR.on=true;if(!CUR.shown){CUR.shown=1;$('#rdpArrow').innerHTML=CURSOR_SVG[1]}placeArrow(false)}
   else if($('#rdpArrow'))$('#rdpArrow').style.display='none';
@@ -2226,6 +2398,31 @@ function riConnect(){
   ws.onmessage=ev=>{
     const d=ev.data;
     if(typeof d!=='string')return;
+    if(d.charCodeAt(0)===123){
+      try{
+        const j=JSON.parse(d);
+        if(j.type==='display'||j.mode){
+          const prevDisp=STUDIO_STATE.display,prevW=STUDIO_STATE.width,prevH=STUDIO_STATE.height;
+          updateStudioUI(j);
+          if(!userChoseTouchMode&&j.default_input){
+            setRdpTouchMode(j.default_input==='touch'?'direct':'pointer',true);
+          }
+          if(j.type==='display'&&(j.display!==prevDisp||j.width!==prevW||j.height!==prevH)){
+            toast('Display switched automatically -> '+j.mode.toUpperCase()+' (Display '+j.display+' · '+j.width+'×'+j.height+')',2200);
+            if(remoteOpen&&remoteMode==='rdp')setTimeout(restartRdpStream,280);
+          }
+        }else if(j.type==='error'||j.type==='screen_error'){
+          STUDIO_STATE.error=j.error||'Error';updateStudioUI();
+          toast('⚠️ '+STUDIO_STATE.error,3200);
+        }else if(j.type==='network'&&j.url){
+          toast('🌐 IP Changed: '+j.url,3200);
+        }else if(j.type==='ack'){
+          if(j.action==='get_status')updateStudioUI(j);
+          if(j.ok===false&&j.err)toast('⚠️ '+j.err,2800);
+        }
+      }catch(e){}
+      return;
+    }
     if(d.charCodeAt(0)===80){const t=parseFloat(d.slice(2));if(t){const r=performance.now()-t;RI.rtt=Math.round(RI.rtt?RI.rtt*0.7+r*0.3:r)}riBadge()}
     else if(d==='DENIED'){toast('التحكم مقفل لهذا الجهاز');closeRemoteOverlay()}
     else if(d.charCodeAt(0)===83&&d.charAt(1)===' '){RI.caps=true;try{deskAlert(JSON.parse(d.slice(2)))}catch(e){}}
@@ -2866,23 +3063,29 @@ bindTouchpad($('#padSurface'),{skip:e=>!!e.target.closest('.side-scroll-strip'),
   // 1) precise pointer: same gestures as the touchpad
   bindTouchpad(stage,{skip:e=>blocked(e)||rdpTouchMode!=='pointer',twoFinger:panWhenZoomed,pinch:pinchView});
 
-  // 2) direct touch: the finger IS the cursor. tap = click, drag = drag & drop,
-  //    long press without moving = right click, 2 fingers = scroll (or pan when zoomed)
+  // 2) direct touch: in Android mode sends true mapped Touch events {action:'touch', phase:'down|move|up|tap', x, y, width, height}
   let D=null,dHold=0,dLastX=0,dLastY=0,dMaxF=0,dLastD=0,dMode='',dPinch=0,dPan=0;
   const two=tl=>({cx:(tl[0].clientX+tl[1].clientX)/2,cy:(tl[0].clientY+tl[1].clientY)/2,d:Math.hypot(tl[0].clientX-tl[1].clientX,tl[0].clientY-tl[1].clientY)});
   const dSkip=e=>blocked(e)||rdpTouchMode!=='direct';
   const showDot=p=>{curDot.style.left=p.px+'px';curDot.style.top=p.py+'px';curDot.style.display='block'};
+  const sendDirectTouch=(phase,p)=>sendRemoteInput({action:'touch',phase,nx:+p.nx.toFixed(5),ny:+p.ny.toFixed(5),x:Math.round(p.nx*1000),y:Math.round(p.ny*1000),ctrl_w:1000,ctrl_h:1000});
   stage.addEventListener('touchstart',e=>{
     if(dSkip(e))return;e.preventDefault();
     const cnt=e.touches.length;dMaxF=Math.max(dMaxF,cnt);
     if(cnt===1&&e.changedTouches.length===1&&!D){
       const t=e.touches[0],p=clientToNorm(t.clientX,t.clientY);if(!p)return;
-      D={x0:t.clientX,y0:t.clientY,t0:performance.now(),down:false,right:false,moved:false};
-      showDot(p);sendAbs(p.nx,p.ny);
-      clearTimeout(dHold);dHold=setTimeout(()=>{if(D&&!D.moved&&!D.down){D.right=true;vib(15)}},520);
+      D={x0:t.clientX,y0:t.clientY,t0:performance.now(),down:false,right:false,moved:false,lastP:p};
+      showDot(p);
+      if(isAndroidHost){sendDirectTouch('down',p);D.down=true}
+      else{sendAbs(p.nx,p.ny)}
+      clearTimeout(dHold);dHold=setTimeout(()=>{if(D&&!D.moved){D.right=true;vib(15)}},520);
     }else if(cnt>=2){
       clearTimeout(dHold);
-      if(D&&D.down){sendRemoteInput({action:'up',button:mapBtn('left')});setDragUI(false)}
+      if(D&&D.down){
+        if(isAndroidHost&&D.lastP)sendDirectTouch('up',D.lastP);
+        else sendRemoteInput({action:'up',button:mapBtn('left')});
+        setDragUI(false);
+      }
       if(D){D.down=false;D.right=false;D.moved=true}
       const g=two(e.touches);dLastX=g.cx;dLastY=g.cy;dLastD=g.d;dMode='';dPinch=0;dPan=0;
     }
@@ -2893,11 +3096,13 @@ bindTouchpad($('#padSurface'),{skip:e=>!!e.target.closest('.side-scroll-strip'),
       const t=e.touches[0];
       if(!D.moved&&Math.hypot(t.clientX-D.x0,t.clientY-D.y0)>=SLOP){
         D.moved=true;clearTimeout(dHold);
-        if(!D.right){D.down=true;flushAbs();sendRemoteInput({action:'down',button:mapBtn('left')});setDragUI(true)}
+        if(!isAndroidHost&&!D.right){D.down=true;flushAbs();sendRemoteInput({action:'down',button:mapBtn('left')});setDragUI(true)}
       }
-      if(D.moved){const p=clientToNorm(t.clientX,t.clientY);if(p){showDot(p);sendAbs(p.nx,p.ny)}}
+      if(D.moved){
+        const p=clientToNorm(t.clientX,t.clientY);
+        if(p){D.lastP=p;showDot(p);if(isAndroidHost)sendDirectTouch('move',p);else sendAbs(p.nx,p.ny)}
+      }
     }else if(e.touches.length>=2){
-      // two fingers: pinch = zoom the view, slide = scroll the PC (or move around while zoomed)
       const g=two(e.touches),dx=g.cx-dLastX,dy=g.cy-dLastY,prevD=dLastD;dLastX=g.cx;dLastY=g.cy;dLastD=g.d;
       if(!dMode){dPinch+=Math.abs(g.d-prevD);dPan+=Math.abs(dx)+Math.abs(dy);if(dPinch>16||dPan>16)dMode=dPinch>dPan*1.3?'pinch':'pan'}
       if(dMode==='pinch'&&prevD>0)pinchView(g.d/prevD,g.cx,g.cy,dx,dy);
@@ -2909,11 +3114,21 @@ bindTouchpad($('#padSurface'),{skip:e=>!!e.target.closest('.side-scroll-strip'),
     if(e.touches.length){if(e.touches.length>=2){const g=two(e.touches);dLastX=g.cx;dLastY=g.cy;dLastD=g.d}return}
     clearTimeout(dHold);curDot.style.display='none';
     if(D&&e.type!=='touchcancel'){
-      if(D.down){sendRemoteInput({action:'up',button:mapBtn('left')});setDragUI(false)}
-      else if(dMaxF>=2){if(!D.moved)sendRemoteInput({action:'click',button:mapBtn('right')})}
-      else if(D.right)sendRemoteInput({action:'click',button:mapBtn('right')});
-      else if(!D.moved)sendRemoteInput({action:'click',button:mapBtn('left')});
-    }else if(D&&D.down){sendRemoteInput({action:'up',button:mapBtn('left')});setDragUI(false)}
+      if(isAndroidHost){
+        const endP=D.lastP||{nx:0.5,ny:0.5};
+        if(D.down)sendDirectTouch('up',endP);
+        if(D.right&&!D.moved)sendRemoteInput({action:'click',button:mapBtn('right'),nx:endP.nx,ny:endP.ny});
+      }else{
+        if(D.down){sendRemoteInput({action:'up',button:mapBtn('left')});setDragUI(false)}
+        else if(dMaxF>=2){if(!D.moved)sendRemoteInput({action:'click',button:mapBtn('right')})}
+        else if(D.right)sendRemoteInput({action:'click',button:mapBtn('right')});
+        else if(!D.moved)sendRemoteInput({action:'click',button:mapBtn('left')});
+      }
+    }else if(D&&D.down){
+      if(isAndroidHost&&D.lastP)sendDirectTouch('up',D.lastP);
+      else sendRemoteInput({action:'up',button:mapBtn('left')});
+      setDragUI(false);
+    }
     D=null;dMaxF=0;
   };
   stage.addEventListener('touchend',dEnd,{passive:false});
@@ -3201,7 +3416,7 @@ async function poll(){
       }
       renderMessages();if(gotOther&&!chatVisible()){unread++;updateBadge()}
     }else if(d.reset){renderMessages()}
-    if(d.files){filesSig=d.fsig;allFiles=d.files;renderFiles()}
+    if(d.files){filesSig=d.fsig;allFiles=d.files;renderFiles();syncStudioMediaLists()}
   }catch(e){
     fails++;
     if(fails>=2)setNetworkVisual('off');
