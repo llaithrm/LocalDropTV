@@ -61,7 +61,45 @@ object StudioDb {
             .put("added_at", addedAt)
     }
 
-    private class Helper(ctx: Context) : SQLiteOpenHelper(ctx, "localdrop_studio.db", null, 1) {
+    class NoteItem(
+        val id: Long,
+        val title: String,
+        val body: String,
+        val timeLabel: String,
+        val kind: String, // "note" | "appointment" | "urgent"
+        val pinned: Boolean,
+        val enabled: Boolean,
+        val sortOrder: Int,
+        val updatedAt: Long,
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("id", id)
+            .put("title", title)
+            .put("body", body)
+            .put("time_label", timeLabel)
+            .put("kind", kind)
+            .put("pinned", pinned)
+            .put("enabled", enabled)
+            .put("sort_order", sortOrder)
+            .put("updated_at", updatedAt)
+    }
+
+    private class Helper(ctx: Context) : SQLiteOpenHelper(ctx, "localdrop_studio.db", null, 2) {
+        private fun ensureNotesTable(db: SQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS kiosk_notes(" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                    "title TEXT NOT NULL, " +
+                    "body TEXT NOT NULL DEFAULT '', " +
+                    "time_label TEXT NOT NULL DEFAULT '', " +
+                    "kind TEXT NOT NULL DEFAULT 'note', " +
+                    "pinned INTEGER NOT NULL DEFAULT 0, " +
+                    "enabled INTEGER NOT NULL DEFAULT 1, " +
+                    "sort_order INTEGER NOT NULL DEFAULT 0, " +
+                    "updated_at INTEGER NOT NULL)"
+            )
+        }
+
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE media_folders(" +
@@ -94,9 +132,12 @@ object StudioDb {
                     "created_at INTEGER NOT NULL, " +
                     "updated_at INTEGER NOT NULL)"
             )
+            ensureNotesTable(db)
         }
 
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            ensureNotesTable(db)
+        }
     }
 
     private var helper: Helper? = null
@@ -124,7 +165,7 @@ object StudioDb {
     private fun seedDefaults() {
         val defaults = mapOf(
             "kiosk_enabled" to "0",
-            "kiosk_mode" to "mixed",       // "mixed" | "photo" | "video"
+            "kiosk_mode" to "mixed",       // "mixed" | "photo" | "video" | "board"
             "slide_seconds" to "6",
             "kiosk_loop" to "1",
             "kiosk_shuffle" to "0",
@@ -136,6 +177,17 @@ object StudioDb {
             "lower_third_title" to "",
             "lower_third_subtitle" to "",
             "lower_third_visible" to "0",
+            "board_enabled" to "1",
+            "board_layout" to "side",      // "side" | "full" | "banner"
+            "board_title" to "لوحة الملاحظات والمواعيد",
+            "phone_text_scale" to Cfg.phoneTextScale.toString(),
+            "dex_text_scale" to Cfg.dexTextScale.toString(),
+            "app_control_mode" to Cfg.controlMode,
+            "app_quality" to Cfg.qualityName(),
+            "app_input_mode" to Cfg.defaultInputMode,
+            "app_dex_pad" to if (Cfg.dexPadMode) "1" else "0",
+            "app_keep_screen_on" to if (Cfg.keepScreenOn) "1" else "0",
+            "app_auto_force_restart" to if (Cfg.autoForceRestart) "1" else "0",
         )
         val d = db()
         for ((k, v) in defaults) {
@@ -176,36 +228,101 @@ object StudioDb {
         }
     }
 
+    private val allowedConfigKeys = setOf(
+        "kiosk_enabled", "kiosk_mode", "slide_seconds", "kiosk_loop", "kiosk_shuffle",
+        "kiosk_mute", "kiosk_autostart_dex", "kiosk_state", "kiosk_now_playing_id",
+        "kiosk_now_playing_title", "lower_third_title", "lower_third_subtitle", "lower_third_visible",
+        "board_enabled", "board_layout", "board_title",
+        "phone_text_scale", "dex_text_scale",
+        "app_control_mode", "app_quality", "app_input_mode", "app_dex_pad",
+        "app_keep_screen_on", "app_auto_force_restart",
+    )
+
+    private fun applyConfigKeysToRuntime(changed: Map<String, String>) {
+        if (changed.isEmpty()) return
+        var displayChanged = false
+        var qualityChanged = false
+        var statusChanged = false
+        for ((k, v) in changed) {
+            when (k) {
+                "phone_text_scale" -> v.toFloatOrNull()?.let { Cfg.phoneTextScale = it; statusChanged = true }
+                "dex_text_scale" -> v.toFloatOrNull()?.let { Cfg.dexTextScale = it; statusChanged = true }
+                "app_control_mode" -> {
+                    val m = v.lowercase()
+                    if (m != Cfg.controlMode) {
+                        Cfg.controlMode = m
+                        displayChanged = true
+                    }
+                }
+                "app_quality" -> {
+                    if (v.lowercase() != Cfg.qualityName()) {
+                        Cfg.setQualityByName(v)
+                        qualityChanged = true
+                    }
+                }
+                "app_input_mode" -> {
+                    Cfg.defaultInputMode = v
+                    statusChanged = true
+                }
+                "app_dex_pad" -> {
+                    Cfg.dexPadMode = (v == "1" || v.equals("true", true))
+                    statusChanged = true
+                }
+                "app_keep_screen_on" -> {
+                    Cfg.keepScreenOn = (v == "1" || v.equals("true", true))
+                    Ui.main.post { MainActivity.activeInstance()?.syncKeepScreenOnFromDb() }
+                }
+                "app_auto_force_restart" -> {
+                    Cfg.autoForceRestart = (v == "1" || v.equals("true", true))
+                    statusChanged = true
+                }
+                "lower_third_visible", "lower_third_title", "lower_third_subtitle" -> {
+                    // Propagate live lower-third changes written directly to DB
+                }
+            }
+        }
+        if ("lower_third_visible" in changed || "lower_third_title" in changed || "lower_third_subtitle" in changed) {
+            val vis = getConfig("lower_third_visible", "0") == "1"
+            if (vis) StudioOverlay.showLowerThird(getConfig("lower_third_title", ""), getConfig("lower_third_subtitle", ""))
+            else StudioOverlay.hideLowerThird()
+        }
+        if (displayChanged) DisplayController.refresh(forceNotify = true)
+        if (qualityChanged) Screen.applyQuality()
+        if (statusChanged || displayChanged || qualityChanged) {
+            BlackBox.record("I", "DB_CFG", "Applied SQLite config changes", "keys" to changed.keys.joinToString(","))
+            ServerService.broadcastStatus()
+        }
+    }
+
     @Synchronized
     fun setConfig(key: String, value: String) {
         val cv = ContentValues().apply { put("k", key); put("v", value) }
         db().insertWithOnConflict("studio_config", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         bumpSeq()
+        applyConfigKeysToRuntime(mapOf(key to value))
     }
 
     @Synchronized
     fun setConfigBulk(obj: JSONObject) {
-        val allowed = setOf(
-            "kiosk_enabled", "kiosk_mode", "slide_seconds", "kiosk_loop", "kiosk_shuffle",
-            "kiosk_mute", "kiosk_autostart_dex", "kiosk_state", "kiosk_now_playing_id",
-            "kiosk_now_playing_title", "lower_third_title", "lower_third_subtitle", "lower_third_visible",
-        )
+        val applied = LinkedHashMap<String, String>()
         val it = obj.keys()
         val d = db()
         d.beginTransaction()
         try {
             while (it.hasNext()) {
                 val k = it.next()
-                if (k !in allowed) continue
+                if (k !in allowedConfigKeys) continue
                 val v = obj.optString(k, "")
                 val cv = ContentValues().apply { put("k", k); put("v", v) }
                 d.insertWithOnConflict("studio_config", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                applied[k] = v
             }
             d.setTransactionSuccessful()
             bumpSeq()
         } finally {
             d.endTransaction()
         }
+        applyConfigKeysToRuntime(applied)
     }
 
     @Synchronized
@@ -218,11 +335,93 @@ object StudioDb {
     }
 
     fun slideSeconds(): Int = (getConfig("slide_seconds", "6").toIntOrNull() ?: 6).coerceIn(1, 3600)
-    fun kioskMode(): String = getConfig("kiosk_mode", "mixed").let { if (it == "photo" || it == "video") it else "mixed" }
+    fun kioskMode(): String = getConfig("kiosk_mode", "mixed").let {
+        if (it == "photo" || it == "video" || it == "board") it else "mixed"
+    }
     fun kioskLoop(): Boolean = getConfig("kiosk_loop", "1") != "0"
     fun kioskShuffle(): Boolean = getConfig("kiosk_shuffle", "0") == "1"
     fun kioskMute(): Boolean = getConfig("kiosk_mute", "0") == "1"
     fun kioskAutostartDex(): Boolean = getConfig("kiosk_autostart_dex", "0") == "1"
+    fun boardEnabled(): Boolean = getConfig("board_enabled", "1") != "0"
+    fun boardLayout(): String = getConfig("board_layout", "side").let {
+        if (it == "full" || it == "banner") it else "side"
+    }
+    fun boardTitle(): String = getConfig("board_title", "لوحة الملاحظات والمواعيد").ifBlank { "لوحة الملاحظات والمواعيد" }
+
+    // ------------------------------------------------------------------ Notes & Appointments Board
+    @Synchronized
+    fun addOrUpdateNote(
+        id: Long = -1L,
+        title: String,
+        body: String = "",
+        timeLabel: String = "",
+        kind: String = "note",
+        pinned: Boolean = false,
+    ): NoteItem? {
+        val cleanTitle = title.trim().take(140)
+        if (cleanTitle.isEmpty()) return null
+        val cleanKind = when (kind.lowercase()) {
+            "appointment", "schedule", "موعد" -> "appointment"
+            "urgent", "alert", "عاجل" -> "urgent"
+            else -> "note"
+        }
+        val now = System.currentTimeMillis()
+        val cv = ContentValues().apply {
+            put("title", cleanTitle)
+            put("body", body.trim().take(1000))
+            put("time_label", timeLabel.trim().take(80))
+            put("kind", cleanKind)
+            put("pinned", if (pinned) 1 else 0)
+            put("updated_at", now)
+        }
+        val targetId = if (id > 0L) {
+            db().update("kiosk_notes", cv, "id=?", arrayOf(id.toString()))
+            id
+        } else {
+            cv.put("enabled", 1)
+            cv.put("sort_order", (listNotes().maxOfOrNull { it.sortOrder } ?: 0) + 1)
+            db().insert("kiosk_notes", null, cv)
+        }
+        bumpSeq()
+        return listNotes().firstOrNull { it.id == targetId }
+    }
+
+    @Synchronized
+    fun toggleNote(id: Long, enabled: Boolean) {
+        val cv = ContentValues().apply { put("enabled", if (enabled) 1 else 0); put("updated_at", System.currentTimeMillis()) }
+        db().update("kiosk_notes", cv, "id=?", arrayOf(id.toString()))
+        bumpSeq()
+    }
+
+    @Synchronized
+    fun pinNote(id: Long, pinned: Boolean) {
+        val cv = ContentValues().apply { put("pinned", if (pinned) 1 else 0); put("updated_at", System.currentTimeMillis()) }
+        db().update("kiosk_notes", cv, "id=?", arrayOf(id.toString()))
+        bumpSeq()
+    }
+
+    @Synchronized
+    fun deleteNote(id: Long) {
+        db().delete("kiosk_notes", "id=?", arrayOf(id.toString()))
+        bumpSeq()
+    }
+
+    @Synchronized
+    fun listNotes(onlyEnabled: Boolean = false): List<NoteItem> {
+        val out = ArrayList<NoteItem>()
+        val w = if (onlyEnabled) " WHERE enabled=1" else ""
+        db().rawQuery(
+            "SELECT id,title,body,time_label,kind,pinned,enabled,sort_order,updated_at FROM kiosk_notes$w ORDER BY pinned DESC, sort_order DESC, id DESC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(NoteItem(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4), c.getInt(5) != 0, c.getInt(6) != 0, c.getInt(7), c.getLong(8)))
+            }
+        }
+        return out
+    }
+
+    fun notesJson(): JSONArray = JSONArray().apply { listNotes().forEach { put(it.toJson()) } }
 
     // ------------------------------------------------------------------ Folders & Tree Path Resolver
     fun resolveTreeUriToPath(uri: Uri): String? {
@@ -584,5 +783,6 @@ object StudioDb {
         .put("config", configJson())
         .put("folders", foldersJson())
         .put("playlist", playlistJson())
+        .put("notes", notesJson())
         .put("queue", queueJson(15))
 }

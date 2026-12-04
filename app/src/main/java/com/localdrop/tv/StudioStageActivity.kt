@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -17,37 +18,46 @@ import android.os.Looper
 import android.view.Display
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.VideoView
 import java.io.File
 import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.net.URL
-import kotlin.concurrent.thread
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * TV Studio Stage Activity launched on DisplayController.state.displayId (DeX Display 1 or Phone Display 0).
+ * TV Studio Stage Activity launched on DisplayController.state.displayId (DeX Display 1+ or Phone Display 0).
  * Supports:
- *  - Database-driven Kiosk Mode (loops configured Photo + Video folders with slide timer, shuffle, mute)
- *  - Single photo / gallery launch (open_gallery)
- *  - Single video launch (play_video)
- *  - Media commands (play / pause / playpause / next / prev / stop)
- *  - Live SQLite StudioDb sync (slide duration, lower-third banner, play specific item ID)
+ *  - Database-driven Kiosk Mode (Photos + Videos + Live Notes & Appointments Board)
+ *  - Non-blocking background image decode (never freezes UI/Main thread)
+ *  - Per-display typography & adaptive layout (Phone portrait vs wide DeX TV screen)
+ *  - Live SQLite StudioDb sync (slide duration, text scaling, notes/appointments, lower-third banner)
  */
 class StudioStageActivity : Activity() {
     companion object {
-        const val EXTRA_MODE = "mode"     // "kiosk" | "gallery" | "video"
+        const val EXTRA_MODE = "mode"     // "kiosk" | "gallery" | "video" | "board"
         const val EXTRA_SOURCE = "source"
         const val EXTRA_ITEM_ID = "item_id"
         private var activeRef: WeakReference<StudioStageActivity>? = null
 
         fun launchKiosk(ctx: Context, startItemId: Long = -1L) {
             launch(ctx, "kiosk", "", startItemId)
+        }
+
+        fun launchBoard(ctx: Context) {
+            launch(ctx, "board", "", -1L)
         }
 
         fun launchGallery(ctx: Context, source: String) {
@@ -94,9 +104,27 @@ class StudioStageActivity : Activity() {
             act.runOnUiThread { act.setBanner(title, sub, show) }
             return true
         }
+
+        fun refreshBoardIfOpen() {
+            activeRef?.get()?.let { act ->
+                act.runOnUiThread { act.renderBoard() }
+            }
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())
+    private val decodeExec = Executors.newSingleThreadExecutor()
+    private val loadGen = AtomicInteger(0)
+    private val clockFmt = SimpleDateFormat("HH:mm  ·  yyyy/MM/dd", Locale.US)
+
+    private lateinit var splitLayout: LinearLayout
+    private lateinit var mediaFrame: FrameLayout
+    private lateinit var boardPane: LinearLayout
+    private lateinit var boardHeaderTv: TextView
+    private lateinit var boardClockTv: TextView
+    private lateinit var boardScroll: ScrollView
+    private lateinit var boardList: LinearLayout
+
     private lateinit var imageView: ImageView
     private lateinit var videoView: VideoView
     private lateinit var statusTv: TextView
@@ -118,6 +146,16 @@ class StudioStageActivity : Activity() {
         }
     }
 
+    private val clockTick = object : Runnable {
+        override fun run() {
+            if (isFinishing) return
+            if (::boardClockTv.isInitialized && boardPane.visibility == View.VISIBLE) {
+                boardClockTv.text = clockFmt.format(Date())
+            }
+            main.postDelayed(this, 15_000L)
+        }
+    }
+
     private val dbWatcher = object : Runnable {
         override fun run() {
             if (isFinishing) return
@@ -129,7 +167,7 @@ class StudioStageActivity : Activity() {
                 } else if (StudioDb.getConfig("lower_third_visible", "0") == "0") {
                     setBanner("", "", false)
                 }
-                if (stageMode == "kiosk") {
+                if (stageMode == "kiosk" || stageMode == "board") {
                     val ks = StudioDb.getConfig("kiosk_state", "playing")
                     if (ks == "stopped") {
                         finish()
@@ -137,8 +175,9 @@ class StudioStageActivity : Activity() {
                     }
                     paused = (ks == "paused")
                 }
+                renderBoard()
             }
-            main.postDelayed(this, 1200)
+            main.postDelayed(this, 1000L)
         }
     }
 
@@ -152,25 +191,70 @@ class StudioStageActivity : Activity() {
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
+        splitLayout = LinearLayout(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+
+        mediaFrame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         imageView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             visibility = View.GONE
         }
         videoView = VideoView(this).apply { visibility = View.GONE }
+        mediaFrame.addView(imageView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        mediaFrame.addView(videoView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+
+        // Notes & Appointments Board Panel
+        boardPane = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = Ui.dp(this@StudioStageActivity, if (Ui.isDexDisplay(this@StudioStageActivity)) 20 else 14)
+            setPadding(pad, pad, pad, pad)
+            setBackgroundColor(Color.rgb(9, 17, 30))
+            visibility = View.GONE
+        }
+        val bTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, Ui.dp(this@StudioStageActivity, 10))
+        }
+        boardHeaderTv = TextView(this).apply {
+            setTextColor(Color.rgb(56, 189, 248))
+            setTypeface(null, Typeface.BOLD)
+        }
+        boardClockTv = TextView(this).apply {
+            setTextColor(Color.rgb(203, 213, 225))
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+        bTop.addView(boardHeaderTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bTop.addView(boardClockTv)
+        boardPane.addView(bTop)
+
+        val bDiv = View(this).apply { setBackgroundColor(Color.rgb(30, 58, 86)) }
+        boardPane.addView(bDiv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 1).coerceAtLeast(1)).apply {
+            bottomMargin = Ui.dp(this@StudioStageActivity, 10)
+        })
+
+        boardScroll = ScrollView(this)
+        boardList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        boardScroll.addView(boardList)
+        boardPane.addView(boardScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        splitLayout.addView(mediaFrame)
+        splitLayout.addView(boardPane)
 
         statusTv = TextView(this).apply {
-            setTextColor(Color.argb(215, 226, 232, 240))
-            textSize = 12.5f
-            setBackgroundColor(Color.argb(145, 7, 15, 28))
+            setTextColor(Color.argb(225, 226, 232, 240))
+            textSize = Ui.scaledSp(this@StudioStageActivity, 12.5f)
+            setBackgroundColor(Color.argb(165, 7, 15, 28))
             val p = Ui.dp(this@StudioStageActivity, 10)
             setPadding(p, p / 2, p, p / 2)
         }
         closeBtn = Button(this).apply {
             text = "✕"
             setTextColor(Color.WHITE)
-            textSize = 14f
+            textSize = Ui.scaledSp(this@StudioStageActivity, 14f)
             background = GradientDrawable().apply {
-                setColor(Color.argb(150, 30, 41, 59))
+                setColor(Color.argb(170, 30, 41, 59))
                 cornerRadius = Ui.dp(this@StudioStageActivity, 18).toFloat()
             }
             setOnClickListener {
@@ -194,23 +278,22 @@ class StudioStageActivity : Activity() {
         }
         lowerTitle = TextView(this).apply {
             setTextColor(Color.WHITE)
-            textSize = 20f
+            textSize = Ui.scaledSp(this@StudioStageActivity, 20f)
             setTypeface(null, Typeface.BOLD)
         }
         lowerSub = TextView(this).apply {
             setTextColor(Color.rgb(226, 232, 240))
-            textSize = 14f
+            textSize = Ui.scaledSp(this@StudioStageActivity, 14f)
         }
         lowerBox.addView(lowerTitle)
         lowerBox.addView(lowerSub)
 
-        root.addView(imageView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        root.addView(videoView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        root.addView(splitLayout, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         root.addView(statusTv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
             leftMargin = Ui.dp(this@StudioStageActivity, 12)
             topMargin = Ui.dp(this@StudioStageActivity, 12)
         })
-        root.addView(closeBtn, FrameLayout.LayoutParams(Ui.dp(this, 38), Ui.dp(this, 38), Gravity.TOP or Gravity.END).apply {
+        root.addView(closeBtn, FrameLayout.LayoutParams(Ui.dp(this, 42), Ui.dp(this, 42), Gravity.TOP or Gravity.END).apply {
             rightMargin = Ui.dp(this@StudioStageActivity, 12)
             topMargin = Ui.dp(this@StudioStageActivity, 12)
         })
@@ -222,7 +305,13 @@ class StudioStageActivity : Activity() {
         setContentView(root)
         immersive()
         handleIntent(intent)
-        main.postDelayed(dbWatcher, 1200)
+        main.postDelayed(dbWatcher, 1000L)
+        main.postDelayed(clockTick, 15_000L)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        renderBoard()
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -231,13 +320,16 @@ class StudioStageActivity : Activity() {
     }
 
     override fun onDestroy() {
+        loadGen.incrementAndGet()
         main.removeCallbacks(slideAdvance)
         main.removeCallbacks(dbWatcher)
+        main.removeCallbacks(clockTick)
+        try { decodeExec.shutdownNow() } catch (_: Exception) {}
         if (activeRef?.get() === this) activeRef = null
         try { videoView.stopPlayback() } catch (_: Exception) {}
         currentBitmap?.recycle()
         currentBitmap = null
-        if (stageMode == "kiosk") StudioDb.setConfig("kiosk_state", "stopped")
+        if (stageMode == "kiosk" || stageMode == "board") StudioDb.setConfig("kiosk_state", "stopped")
         super.onDestroy()
     }
 
@@ -261,16 +353,154 @@ class StudioStageActivity : Activity() {
             val found = queue.indexOfFirst { it.id == targetItemId }
             if (found >= 0) idx = found
         }
-        if (stageMode == "kiosk") StudioDb.setConfig("kiosk_state", "playing")
+        if (stageMode == "kiosk" || stageMode == "board") StudioDb.setConfig("kiosk_state", "playing")
+        renderBoard()
         showCurrent()
         if (StudioOverlay.lowerThirdVisible && !StudioOverlay.canOverlay(this)) {
             setBanner(StudioOverlay.currentTitle, StudioOverlay.currentSubtitle, true)
         }
     }
 
+    private fun renderBoard() {
+        if (!::boardPane.isInitialized) return
+        val notes = if (StudioDb.boardEnabled()) StudioDb.listNotes(onlyEnabled = true) else emptyList()
+        val kMode = StudioDb.kioskMode()
+        val layoutPref = StudioDb.boardLayout()
+        val boardOnly = stageMode == "board" || (stageMode == "kiosk" && (kMode == "board" || (queue.isEmpty() && notes.isNotEmpty())))
+        val showBoard = boardOnly || (notes.isNotEmpty() && StudioDb.boardEnabled())
+
+        val dexWide = resources.configuration.screenWidthDp >= 640 &&
+            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+        lowerTitle.textSize = Ui.scaledSp(this, 20f)
+        lowerSub.textSize = Ui.scaledSp(this, 14f)
+        statusTv.textSize = Ui.scaledSp(this, 12.5f)
+        boardHeaderTv.textSize = Ui.scaledSp(this, 17f)
+        boardClockTv.textSize = Ui.scaledSp(this, 13f)
+        boardHeaderTv.text = "📋 " + StudioDb.boardTitle()
+        boardClockTv.text = clockFmt.format(Date())
+
+        if (!showBoard) {
+            boardPane.visibility = View.GONE
+            mediaFrame.visibility = View.VISIBLE
+            splitLayout.orientation = LinearLayout.HORIZONTAL
+            mediaFrame.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            return
+        }
+
+        if (boardOnly || layoutPref == "full") {
+            mediaFrame.visibility = View.GONE
+            boardPane.visibility = View.VISIBLE
+            splitLayout.orientation = LinearLayout.VERTICAL
+            boardPane.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        } else if (layoutPref == "banner" || !dexWide) {
+            mediaFrame.visibility = View.VISIBLE
+            boardPane.visibility = View.VISIBLE
+            splitLayout.orientation = LinearLayout.VERTICAL
+            mediaFrame.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, if (layoutPref == "banner") 2.6f else 1.5f)
+            boardPane.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        } else {
+            mediaFrame.visibility = View.VISIBLE
+            boardPane.visibility = View.VISIBLE
+            splitLayout.orientation = LinearLayout.HORIZONTAL
+            mediaFrame.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 2.2f)
+            boardPane.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+
+        boardList.removeAllViews()
+        if (notes.isEmpty()) {
+            val emptyTv = TextView(this).apply {
+                text = "لا توجد ملاحظات أو مواعيد مضافة حالياً.\nأضفها من صفحة التحكم ← الاستوديو ← لوحة الملاحظات والمواعيد."
+                setTextColor(Color.rgb(148, 163, 184))
+                textSize = Ui.scaledSp(this@StudioStageActivity, 14f)
+                setPadding(0, Ui.dp(this@StudioStageActivity, 18), 0, 0)
+            }
+            boardList.addView(emptyTv)
+            return
+        }
+
+        val cards = notes.map { n ->
+            val bgColor = when (n.kind) {
+                "urgent" -> Color.argb(220, 69, 10, 10)
+                "appointment" -> Color.argb(220, 12, 42, 66)
+                else -> Color.argb(220, 20, 32, 48)
+            }
+            val borderColor = when (n.kind) {
+                "urgent" -> Color.rgb(239, 68, 68)
+                "appointment" -> Color.rgb(14, 165, 233)
+                else -> Color.rgb(51, 75, 102)
+            }
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                val p = Ui.dp(this@StudioStageActivity, if (Ui.isDexDisplay(this@StudioStageActivity)) 16 else 12)
+                setPadding(p, p, p, p)
+                background = Ui.round(bgColor, Ui.dp(this@StudioStageActivity, 12).toFloat(), Ui.dp(this@StudioStageActivity, 2).coerceAtLeast(1), borderColor)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = Ui.dp(this@StudioStageActivity, 10)
+                }
+            }
+            val top = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val badge = when (n.kind) {
+                "urgent" -> "🚨 عاجل"
+                "appointment" -> "📅 موعد"
+                else -> "📝 ملاحظة"
+            } + if (n.pinned) "  📌" else ""
+            val kindTv = TextView(this).apply {
+                text = badge
+                textSize = Ui.scaledSp(this@StudioStageActivity, 12f)
+                setTextColor(borderColor)
+                setTypeface(null, Typeface.BOLD)
+            }
+            top.addView(kindTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (n.timeLabel.isNotEmpty()) {
+                val tmTv = TextView(this).apply {
+                    text = "🕒 ${n.timeLabel}"
+                    textSize = Ui.scaledSp(this@StudioStageActivity, 12.5f)
+                    setTextColor(Color.WHITE)
+                    setTypeface(null, Typeface.BOLD)
+                    background = Ui.round(Color.argb(140, 14, 165, 233), Ui.dp(this@StudioStageActivity, 8).toFloat())
+                    val ph = Ui.dp(this@StudioStageActivity, 8)
+                    val pv = Ui.dp(this@StudioStageActivity, 3)
+                    setPadding(ph, pv, ph, pv)
+                }
+                top.addView(tmTv)
+            }
+            card.addView(top)
+
+            val titleTv = TextView(this).apply {
+                text = n.title
+                textSize = Ui.scaledSp(this@StudioStageActivity, 15.5f)
+                setTextColor(Color.WHITE)
+                setTypeface(null, Typeface.BOLD)
+                setPadding(0, Ui.dp(this@StudioStageActivity, 4), 0, Ui.dp(this@StudioStageActivity, 2))
+            }
+            card.addView(titleTv)
+            if (n.body.isNotEmpty()) {
+                val bodyTv = TextView(this).apply {
+                    text = n.body
+                    textSize = Ui.scaledSp(this@StudioStageActivity, 13.5f)
+                    setTextColor(Color.rgb(219, 230, 242))
+                }
+                card.addView(bodyTv)
+            }
+            card
+        }
+
+        if ((boardOnly || layoutPref == "full") && dexWide) {
+            boardList.addView(Ui.grid2(this, cards))
+        } else {
+            for (c in cards) boardList.addView(c)
+        }
+    }
+
     private fun buildQueue(mode: String, first: String) {
         queue.clear()
+        if (mode == "board") return
         if (mode == "kiosk") {
+            if (StudioDb.kioskMode() == "board") return
             queue.addAll(StudioDb.kioskQueue())
         } else {
             val kind = if (mode == "video") "video" else "photo"
@@ -281,7 +511,6 @@ class StudioStageActivity : Activity() {
             for (it in dbItems) {
                 if (queue.none { q -> q.uri == it.uri || q.title == it.uri }) queue.add(it)
             }
-            // Fallback scan Inbox if nothing added from DB yet
             val exts = if (kind == "video") setOf("mp4", "mkv", "webm", "mov", "avi", "m4v", "3gp")
             else setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
             try {
@@ -348,11 +577,17 @@ class StudioStageActivity : Activity() {
 
     private fun showCurrent() {
         main.removeCallbacks(slideAdvance)
+        val gen = loadGen.incrementAndGet()
         if (queue.isEmpty()) {
             imageView.visibility = View.GONE
             videoView.visibility = View.GONE
-            statusTv.visibility = View.VISIBLE
-            statusTv.text = "لا توجد ملفات في قائمة التشغيل — أضف مجلد صور أو فيديو من الإعدادات أو المتصفح"
+            val hasBoard = StudioDb.boardEnabled() && StudioDb.listNotes(onlyEnabled = true).isNotEmpty()
+            if (stageMode == "board" || StudioDb.kioskMode() == "board" || hasBoard) {
+                statusTv.visibility = View.GONE
+            } else {
+                statusTv.visibility = View.VISIBLE
+                statusTv.text = "لا توجد ملفات أو ملاحظات — أضف مجلد صور/فيديو أو ملاحظات من الإعدادات أو المتصفح"
+            }
             return
         }
         idx = ((idx % queue.size) + queue.size) % queue.size
@@ -402,25 +637,26 @@ class StudioStageActivity : Activity() {
             try { videoView.stopPlayback() } catch (_: Exception) {}
             videoView.visibility = View.GONE
             imageView.visibility = View.VISIBLE
-            if (uri != null && (uri.scheme == "http" || uri.scheme == "https")) {
-                thread(isDaemon = true) {
+            decodeExec.execute {
+                val bmp = if (uri != null && (uri.scheme == "http" || uri.scheme == "https")) {
                     try {
                         val c = URL(uri.toString()).openConnection() as HttpURLConnection
                         c.connectTimeout = 5000
                         c.readTimeout = 8000
-                        val bmp = BitmapFactory.decodeStream(c.inputStream)
-                        c.disconnect()
-                        runOnUiThread { applyPhotoBitmap(bmp, item.title) }
-                    } catch (e: Exception) {
-                        runOnUiThread {
-                            statusTv.visibility = View.VISIBLE
-                            statusTv.text = "Image URL error: ${e.message}"
-                        }
+                        BitmapFactory.decodeStream(c.inputStream).also { c.disconnect() }
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else {
+                    decodeSampledBitmap(file, uri)
+                }
+                main.post {
+                    if (!isFinishing && gen == loadGen.get()) {
+                        applyPhotoBitmap(bmp, item.title)
+                    } else {
+                        bmp?.recycle()
                     }
                 }
-            } else {
-                val bmp = decodeSampledBitmap(file, uri)
-                applyPhotoBitmap(bmp, item.title)
             }
             if ((stageMode == "kiosk" || StudioDb.getConfig("kiosk_enabled") == "1") && queue.size > 1 && !paused) {
                 main.postDelayed(slideAdvance, StudioDb.slideSeconds() * 1000L)

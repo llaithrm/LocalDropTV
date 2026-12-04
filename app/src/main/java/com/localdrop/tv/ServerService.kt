@@ -83,6 +83,8 @@ class ServerService : Service() {
                 .put("auto_force_restart", Cfg.autoForceRestart)
                 .put("heal_count", Cfg.healCount)
                 .put("last_heal_reason", Cfg.lastHealReason)
+                .put("phone_text_scale", Cfg.phoneTextScale.toDouble())
+                .put("dex_text_scale", Cfg.dexTextScale.toDouble())
                 .put("set_display_id", RootBridge.supportsDisplayId)
                 .put("capture_mode", Screen.mode)
                 .put("screen", Screen.running)
@@ -259,6 +261,8 @@ class ServerService : Service() {
     private fun reRegisterDiscovery() {
         mdns?.shutdown()
         mdns = Mdns(Cfg.mdnsHost()).also { it.start() }
+        DiscoveryBeacon.start()
+        DiscoveryBeacon.sendBroadcastNow()
         try { nsdListener?.let { nsd?.unregisterService(it) } } catch (_: Exception) {}
         registerNsd()
     }
@@ -386,6 +390,7 @@ class ServerService : Service() {
         QrOverlayManager.hideDexOverlay()
         mdns?.shutdown()
         mdns = null
+        DiscoveryBeacon.stop()
         try { nsdListener?.let { nsd?.unregisterService(it) } } catch (_: Exception) {}
         try { wake?.release() } catch (_: Exception) {}
         try { wifi?.release() } catch (_: Exception) {}

@@ -72,13 +72,13 @@ class QrActivity : Activity() {
         titleTv = TextView(this).apply {
             text = Cfg.name
             setTextColor(Color.WHITE)
-            textSize = 17f
+            textSize = Ui.scaledSp(this@QrActivity, 17f)
             setTypeface(null, Typeface.BOLD)
         }
         val topClose = Button(this).apply {
             text = "✕"
             setTextColor(Color.WHITE)
-            textSize = 14f
+            textSize = Ui.scaledSp(this@QrActivity, 14f)
             background = GradientDrawable().apply {
                 setColor(Color.rgb(51, 65, 85))
                 cornerRadius = Ui.dp(this@QrActivity, 8).toFloat()
@@ -101,12 +101,12 @@ class QrActivity : Activity() {
             setPadding(p, p, p, p)
         }
         qrImg = ImageView(this)
-        val qrPx = Ui.dp(this, 190)
+        val qrPx = Ui.dp(this, if (Ui.isDexDisplay(this)) 240 else 190)
         qrWrap.addView(qrImg, LinearLayout.LayoutParams(qrPx, qrPx))
 
         urlTv = TextView(this).apply {
             setTextColor(Color.rgb(56, 189, 248))
-            textSize = 15.5f
+            textSize = Ui.scaledSp(this@QrActivity, 15.5f)
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
@@ -115,7 +115,7 @@ class QrActivity : Activity() {
 
         infoTv = TextView(this).apply {
             setTextColor(Color.rgb(203, 213, 225))
-            textSize = 12f
+            textSize = Ui.scaledSp(this@QrActivity, 12f)
             gravity = Gravity.CENTER
             setTextIsSelectable(true)
         }
@@ -123,6 +123,7 @@ class QrActivity : Activity() {
         val closeBtn = Button(this).apply {
             text = "إغلاق"
             isAllCaps = false
+            textSize = Ui.scaledSp(this@QrActivity, 14f)
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
                 setColor(Color.rgb(51, 65, 85))

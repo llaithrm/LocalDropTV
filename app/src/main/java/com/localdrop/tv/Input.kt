@@ -222,12 +222,15 @@ object Input {
         }
     }
 
+    private fun dexPadActiveNow(st: DisplayController.State): Boolean =
+        Cfg.dexPadMode && st.displayId != Display.DEFAULT_DISPLAY
+
     private fun doMove(dx: Double, dy: Double) {
         if (!dx.isFinite() || !dy.isFinite()) return
         val tid = activeTid
         val st = activeState()
         val dispLbl = "${st.mode}:D${st.displayId}(${st.width}x${st.height})"
-        if (Cfg.dexPadMode) {
+        if (dexPadActiveNow(st)) {
             val s = svc()
             if (s == null) {
                 BlackBox.updateTraceRouting(tid, dispLbl, "dxy(${dx.toInt()},${dy.toInt()})", "dex_pad", "dropped", "DeX Touchpad ON but AccessibilityService is OFF")
@@ -282,15 +285,15 @@ object Input {
         val tid = activeTid
         val dispLbl = "${st.mode}:D${st.displayId}(${st.width}x${st.height})"
         val xyLbl = "(${cursorX.toInt()},${cursorY.toInt()})"
-        if (Cfg.dexPadMode) {
+        if (dexPadActiveNow(st)) {
             val s = svc()
             if (s == null) {
-                BlackBox.finishTrace(tid, "dropped", "dex_pad requires AccessibilityService on D0", "dex_pad")
+                BlackBox.finishTrace(tid, "dropped", "dex_pad requires AccessibilityService", "dex_pad")
                 return
             }
             s.padClick(button)
-            BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "dex_pad", "ok", "DeX Touchpad click($button) dispatched on D0")
-            BlackBox.finishTrace(tid, "ok", "DeX Touchpad click($button) -> D0", "dex_pad")
+            BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "dex_pad", "ok", "DeX Touchpad click($button) dispatched")
+            BlackBox.finishTrace(tid, "ok", "DeX Touchpad click($button)", "dex_pad")
             return
         }
         HostCursorOverlay.show(st.displayId, cursorX, cursorY, true)
@@ -346,7 +349,7 @@ object Input {
         val tid = activeTid
         val dispLbl = "${st.mode}:D${st.displayId}(${st.width}x${st.height})"
         val xyLbl = "(${cursorX.toInt()},${cursorY.toInt()})"
-        if (Cfg.dexPadMode) {
+        if (dexPadActiveNow(st)) {
             val s = svc()
             if (s == null) {
                 recordError("DeX Touchpad Mode needs Accessibility Service ON (or switch OFF DeX Touchpad in Settings)")
@@ -391,7 +394,7 @@ object Input {
         val st = activeState()
         val dispLbl = "${st.mode}:D${st.displayId}(${st.width}x${st.height})"
         val xyLbl = "(${cursorX.toInt()},${cursorY.toInt()})"
-        if (Cfg.dexPadMode) {
+        if (dexPadActiveNow(st)) {
             svc()?.padDrag(false)
             BlackBox.finishTrace(tid, "ok", "DeX Touchpad drag up released", "dex_pad")
             return
@@ -485,7 +488,7 @@ object Input {
             return
         }
 
-        if (Cfg.dexPadMode) {
+        if (dexPadActiveNow(st)) {
             val s = svc()
             if (s == null) {
                 BlackBox.finishTrace(tid, "dropped", "DeX Pad scroll needs AccessibilityService ON", "dex_pad")
@@ -814,7 +817,7 @@ object Input {
             val items = ArrayList<Pair<String, String>>()
             for (ri in list) {
                 val pkg = ri.activityInfo?.packageName ?: continue
-                if (pkg == ctx.packageName || !seen.add(pkg)) continue
+                if (!seen.add(pkg)) continue
                 val label = try {
                     ri.loadLabel(pm)?.toString()?.trim()?.ifEmpty { pkg } ?: pkg
                 } catch (_: Exception) {
@@ -822,9 +825,9 @@ object Input {
                 }
                 items.add(label to pkg)
             }
-            items.sortBy { it.first.lowercase() }
+            items.sortWith(compareByDescending<Pair<String, String>> { it.second == ctx.packageName }.thenBy { it.first.lowercase() })
             for ((label, pkg) in items) {
-                out.put(JSONObject().put("name", label).put("pkg", pkg))
+                out.put(JSONObject().put("name", label).put("pkg", pkg).put("self", pkg == ctx.packageName))
             }
         } catch (_: Exception) {
         }

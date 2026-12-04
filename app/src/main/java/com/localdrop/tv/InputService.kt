@@ -256,6 +256,19 @@ class InputService : AccessibilityService() {
 
         fun abort() {
             main.removeCallbacks(idleWatchdog)
+            val prev = desc
+            val le = lastEnd
+            if (prev != null && le != null && !busy) {
+                try {
+                    val endPath = Path().apply {
+                        moveTo(le[0], le[1])
+                        lineTo(le[0], (le[1] + 0.5f).coerceAtMost(maxY()))
+                    }
+                    val endStroke = prev.continueStroke(endPath, 0, 16, false)
+                    dispatchGesture(newBuilder().addStroke(endStroke).build(), null, main)
+                } catch (_: Exception) {
+                }
+            }
             active = false
             pending.clear()
             desc = null
@@ -769,6 +782,19 @@ class InputService : AccessibilityService() {
 
         fun abort() {
             main.removeCallbacks(liftTask)
+            val prev = desc
+            if (prev != null && !busy) {
+                try {
+                    val s = d0Size()
+                    val endPath = Path().apply {
+                        moveTo(curX, curY)
+                        lineTo(curX, (curY + 0.5f).coerceAtMost(s[1] - 2f))
+                    }
+                    val endStroke = prev.continueStroke(endPath, 0, 16, false)
+                    dispatchGesture(GestureDescription.Builder().addStroke(endStroke).build(), null, main)
+                } catch (_: Exception) {
+                }
+            }
             active = false
             busy = false
             dragHold = false

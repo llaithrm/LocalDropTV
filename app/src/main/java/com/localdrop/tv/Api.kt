@@ -29,19 +29,26 @@ class Api(private val ctx: Context) {
     companion object {
         class WsClient(val out: OutputStream, val lock: Any)
         private val wsClients = CopyOnWriteArrayList<WsClient>()
+        private val wsBroadcastExec = java.util.concurrent.Executors.newSingleThreadExecutor()
 
         fun clientCount(): Int = wsClients.size
 
         fun broadcastWs(obj: JSONObject) {
-            val payload = obj.toString().toByteArray(Charsets.UTF_8)
-            for (c in wsClients) {
-                try {
-                    synchronized(c.lock) { Ws.send(c.out, payload, 1) }
-                } catch (_: Exception) {
-                    wsClients.remove(c)
-                }
+            if (wsClients.isEmpty()) {
+                ServerService.wsClientsCount = 0
+                return
             }
-            ServerService.wsClientsCount = wsClients.size
+            val payload = obj.toString().toByteArray(Charsets.UTF_8)
+            wsBroadcastExec.execute {
+                for (c in wsClients) {
+                    try {
+                        synchronized(c.lock) { Ws.send(c.out, payload, 1) }
+                    } catch (_: Exception) {
+                        wsClients.remove(c)
+                    }
+                }
+                ServerService.wsClientsCount = wsClients.size
+            }
         }
     }
 
@@ -114,6 +121,8 @@ class Api(private val ctx: Context) {
                     .put("adb_connected", AdbBridge.connected).put("adb_host", Cfg.adbHost).put("adb_port", Cfg.adbPort)
                     .put("auto_force_restart", Cfg.autoForceRestart).put("heal_count", Cfg.healCount)
                     .put("last_heal_reason", Cfg.lastHealReason)
+                    .put("phone_text_scale", Cfg.phoneTextScale.toDouble())
+                    .put("dex_text_scale", Cfg.dexTextScale.toDouble())
                     .put("touch_multi_display", RootBridge.supportsDisplayId || android.os.Build.VERSION.SDK_INT >= 30)
                     .put("dex_pad", Cfg.dexPadMode).put("dex_active", st.mode == "dex")
                     .put("error", Cfg.lastError)
@@ -125,7 +134,13 @@ class Api(private val ctx: Context) {
             }
             "/", "/index.html" -> return Http.bytes(r, 200, page(), "text/html; charset=utf-8")
             "/favicon.ico" -> return Http.bytes(r, 204, ByteArray(0), "image/x-icon")
-            "/manifest.json", "/sw.js", "/icon.svg", "/finder.html", "/api/qr" -> return Http.err(r, 404, "not found")
+            "/finder.html" -> {
+                val headers = if (r.q("dl") == "1") {
+                    mapOf("Content-Disposition" to "attachment; filename=\"localdrop_finder.html\"")
+                } else emptyMap()
+                return Http.bytes(r, 200, buildFinderHtml().toByteArray(Charsets.UTF_8), "text/html; charset=utf-8", headers)
+            }
+            "/manifest.json", "/sw.js", "/icon.svg", "/api/qr" -> return Http.err(r, 404, "not found")
             "/api/server-info" -> {
                 val st = DisplayController.state
                 return Http.json(r, JSONObject().put("title", Cfg.name).put("host", Cfg.name)
@@ -165,6 +180,15 @@ class Api(private val ctx: Context) {
                 "text/plain; charset=utf-8",
                 mapOf("Content-Disposition" to "attachment; filename=\"localdrop_blackbox.txt\""),
             )
+            p == "/api/finder/download" -> Http.bytes(
+                r,
+                200,
+                buildFinderHtml().toByteArray(Charsets.UTF_8),
+                "text/html; charset=utf-8",
+                mapOf("Content-Disposition" to "attachment; filename=\"localdrop_finder.html\""),
+            )
+            p == "/api/thumb" -> serveThumb(r)
+            p == "/api/app-icon" -> serveAppIcon(r)
             p == "/api/preview" -> preview(r)
             p == "/api/clipboard" -> Http.json(r, JSONObject().put("os_text", getClipboard()).put("history", Store.clipsJson()))
             p == "/api/remote/ws" -> remoteWs(r)
@@ -216,6 +240,171 @@ class Api(private val ctx: Context) {
             .put("dsig", dsig).put("devices", if (dsig != r.q("dsig")) devs else JSONObject.NULL)
             .put("fsig", fsig).put("files", if (fsig != r.q("fsig")) files else JSONObject.NULL)
             .put("settings", Store.publicSettings()))
+    }
+
+    private fun serveThumb(r: Req) {
+        val name = r.q("name")
+        val f = Store.safeFile(name)
+        if (f == null || !f.isFile || !Store.canSee(f.name, cid(r), r.isLocal)) {
+            return Http.err(r, 404, "not found")
+        }
+        val b = Store.thumbnailBytes(ctx, f) ?: return Http.err(r, 404, "no thumb")
+        Http.bytes(r, 200, b, "image/jpeg", mapOf("Cache-Control" to "private, max-age=300"))
+    }
+
+    private fun serveAppIcon(r: Req) {
+        val pkg = r.q("pkg").trim()
+        val b = Store.appIconBytes(ctx, pkg) ?: return Http.err(r, 404, "no icon")
+        Http.bytes(r, 200, b, "image/png", mapOf("Cache-Control" to "private, max-age=3600"))
+    }
+
+    private fun buildFinderHtml(): String {
+        val ipsArr = org.json.JSONArray()
+        for (ip in Util.ips()) ipsArr.put(ip)
+        if (ipsArr.length() == 0) ipsArr.put(Util.ip())
+        val seedObj = JSONObject()
+            .put("name", Cfg.name)
+            .put("cid", Cfg.cid)
+            .put("ip", Util.ip())
+            .put("port", Cfg.activePort)
+            .put("mdns", Cfg.mdnsHost())
+            .put("ips", ipsArr)
+        return """<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>باحث LocalDrop TV — ${Cfg.name}</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#07111b;color:#ecf3fa;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:18px;min-height:100vh;display:flex;flex-direction:column;align-items:center}
+  .wrap{width:100%;max-width:520px;display:flex;flex-direction:column;gap:14px}
+  .card{background:#0f1d2b;border:1px solid #26415c;border-radius:16px;padding:16px;display:flex;flex-direction:column;gap:10px}
+  h1{margin:0;font-size:19px;color:#38bdf8}
+  .muted{color:#94aabc;font-size:12.5px;line-height:1.5}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  input{flex:1;min-width:130px;background:#091522;color:#ecf3fa;border:1px solid #26415c;border-radius:10px;padding:10px 12px;font-size:14px;direction:ltr}
+  button,.go{background:#0ea5e9;color:#fff;border:0;border-radius:10px;padding:10px 14px;font-weight:700;font-size:13.5px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+  button.sec{background:#182b3e;border:1px solid #26415c}
+  .hit{background:rgba(14,165,233,.12);border:1px solid #38bdf8;border-radius:12px;padding:12px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .hit.target{background:rgba(34,197,94,.12);border-color:#22c55e}
+  .pill{font-size:11px;padding:3px 8px;border-radius:999px;background:#182b3e;color:#38bdf8;font-weight:700}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>🔍 الباحث الذكي عن LocalDrop TV</h1>
+    <div class="muted">ملف مستقل يعمل من الهاتف أو الحاسوب دون إنترنت للعثور على جهاز <b>${Cfg.name}</b> تلقائياً حتى لو تغير عنوان الـ IP على الشبكة.</div>
+    <div class="row">
+      <input id="subInp" placeholder="شبكة فرعية مثال: 192.168.100">
+      <input id="portInp" type="number" value="${Cfg.activePort}" style="max-width:95px">
+    </div>
+    <div class="row">
+      <button onclick="startScan(true)" style="flex:1">🔍 بحث تلقائي في الشبكة الآن</button>
+      <label class="muted" style="display:flex;align-items:center;gap:5px;cursor:pointer"><input id="autoOpen" type="checkbox" checked> فتح تلقائي عند الإيجاد</label>
+    </div>
+    <div class="muted" id="stat">جاهز للفحص...</div>
+  </div>
+  <div id="results" style="display:flex;flex-direction:column;gap:8px"></div>
+</div>
+<script>
+const SEED = $seedObj;
+const store = { get:k=>{try{return localStorage.getItem(k)}catch(e){return null}}, set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}} };
+let scanning = false, hits = new Map();
+function addHit(url, info, isExact){
+  if(hits.has(url)) return;
+  hits.set(url, {url, info, isExact});
+  renderHits();
+  store.set('ld_finder_last', url);
+  if(isExact && document.getElementById('autoOpen').checked && !window.__redirected){
+    window.__redirected = true;
+    document.getElementById('stat').textContent = '✅ تم العثور على ' + (info.name||'الجهاز') + ' على ' + url + ' — جارٍ الفتح...';
+    setTimeout(()=>{ location.href = url; }, 450);
+  }
+}
+function renderHits(){
+  const box = document.getElementById('results');
+  const arr = [...hits.values()].sort((a,b)=>(b.isExact?1:0)-(a.isExact?1:0));
+  box.innerHTML = arr.map(h=>'<div class="hit '+(h.isExact?'target':'')+'"><div><div style="font-weight:800">'+(h.info.name||'LocalDrop TV')+(h.isExact?' ✓':'')+'</div><div class="muted" style="direction:ltr">'+h.url+' · '+(h.info.mode||'phone').toUpperCase()+' D'+(h.info.display??0)+'</div></div><a class="go" href="'+h.url+'">فتح التحكم</a></div>').join('');
+}
+async function probe(host, port, ms){
+  const c = new AbortController(); const t = setTimeout(()=>c.abort(), ms||850);
+  try{
+    const r = await fetch('http://'+host+':'+port+'/api/ping', {mode:'cors', cache:'no-store', signal:c.signal});
+    if(!r.ok) return null;
+    const j = await r.json();
+    if(j && j.app === 'localdrop') return j;
+  }catch(e){} finally { clearTimeout(t); }
+  return null;
+}
+function webrtcSubnets(){
+  return new Promise(res=>{
+    const subs = new Set();
+    try{
+      const PC = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+      if(!PC){ res([]); return; }
+      const pc = new PC({iceServers:[]});
+      pc.createDataChannel('d');
+      pc.onicecandidate = e=>{
+        if(!e || !e.candidate || !e.candidate.candidate){ try{pc.close()}catch(x){} res([...subs]); return; }
+        const m = /(\d+\.\d+\.\d+)\.\d+/.exec(e.candidate.candidate);
+        if(m && !m[1].startsWith('127.')) subs.add(m[1]);
+      };
+      pc.createOffer().then(o=>pc.setLocalDescription(o)).catch(()=>res([]));
+      setTimeout(()=>{ try{pc.close()}catch(x){} res([...subs]); }, 900);
+    }catch(e){ res([]); }
+  });
+}
+async function startScan(manual){
+  if(scanning) return; scanning = true; hits.clear(); renderHits(); window.__redirected = false;
+  const stat = document.getElementById('stat');
+  const wantPort = parseInt(document.getElementById('portInp').value, 10) || SEED.port || 8765;
+  const ports = [wantPort].concat([8765,8766,8767,8768].filter(p=>p!==wantPort));
+  stat.textContent = '⏳ فحص سريع للعناوين المعروفة و mDNS...';
+
+  const quick = []; const seen = new Set();
+  const addQ = (h,p)=>{ const k=h+':'+p; if(h&&!seen.has(k)){ seen.add(k); quick.push([h,p]); } };
+  const lastSaved = store.get('ld_finder_last');
+  if(lastSaved){ try{ const u=new URL(lastSaved); addQ(u.hostname, parseInt(u.port,10)||wantPort); }catch(e){} }
+  if(SEED.mdns) ports.forEach(p=>addQ(SEED.mdns, p));
+  (SEED.ips||[]).forEach(ip=>ports.forEach(p=>addQ(ip, p)));
+  addQ(SEED.ip, wantPort);
+  ['192.168.43.1','192.168.137.1'].forEach(ip=>ports.forEach(p=>addQ(ip, p)));
+
+  await Promise.all(quick.map(async([h,p])=>{
+    const j = await probe(h, p, 1200);
+    if(j) addHit('http://'+h+':'+p+'/', j, j.cid===SEED.cid || j.name===SEED.name);
+  }));
+
+  if(hits.size === 0 || manual){
+    const subSet = new Set();
+    const userSub = (document.getElementById('subInp').value||'').trim().replace(/\.$/,'');
+    if(userSub) subSet.add(userSub);
+    (await webrtcSubnets()).forEach(s=>subSet.add(s));
+    (SEED.ips||[]).forEach(ip=>{ const m=/^(\d+\.\d+\.\d+)\.\d+$/.exec(ip||''); if(m) subSet.add(m[1]); });
+    ['192.168.100','192.168.1','192.168.0','192.168.43'].forEach(s=>subSet.add(s));
+    const list = [];
+    subSet.forEach(sn=>{ for(let i=1;i<255;i++) list.push(sn+'.'+i); });
+    if(!document.getElementById('subInp').value && subSet.size) document.getElementById('subInp').value = [...subSet][0];
+    let idx = 0;
+    stat.textContent = '⏳ جارٍ مسح ' + list.length + ' عنوان في الشبكة على المنفذ ' + wantPort + '...';
+    const worker = async()=>{
+      while(idx < list.length && (!hits.size || !document.getElementById('autoOpen').checked)){
+        const h = list[idx++];
+        const j = await probe(h, wantPort, 650);
+        if(j) addHit('http://'+h+':'+wantPort+'/', j, j.cid===SEED.cid || j.name===SEED.name);
+      }
+    };
+    await Promise.all(Array.from({length:48}, worker));
+  }
+  scanning = false;
+  stat.textContent = hits.size ? ('✓ تم العثور على ' + hits.size + ' جهاز') : 'لم يتم العثور على السيرفر — تأكد أن الهاتفين على نفس الشبكة وأن التطبيق مفتوح، أو اكتب بداية الـ IP مثل 192.168.1 ثم أعد البحث.';
+}
+startScan(false);
+</script>
+</body>
+</html>"""
     }
 
     private fun preview(r: Req) {
@@ -390,6 +579,25 @@ class Api(private val ctx: Context) {
                     "clear" -> StudioDb.clearPlaylist()
                     else -> StudioDb.addPlaylistItem(d.optString("kind", "photo"), d.optString("uri", ""), d.optString("title", ""))
                 }
+                Http.json(r, JSONObject().put("ok", true).put("snapshot", StudioDb.snapshotJson()))
+            }
+            "/api/studio/db/note" -> {
+                if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
+                val d = r.json()
+                when (d.optString("op", "save")) {
+                    "toggle" -> StudioDb.toggleNote(d.optLong("id", -1L), d.optBoolean("enabled", true))
+                    "pin" -> StudioDb.pinNote(d.optLong("id", -1L), d.optBoolean("pinned", true))
+                    "delete" -> StudioDb.deleteNote(d.optLong("id", -1L))
+                    else -> StudioDb.addOrUpdateNote(
+                        d.optLong("id", -1L),
+                        d.optString("title", ""),
+                        d.optString("body", ""),
+                        d.optString("time_label", ""),
+                        d.optString("kind", "note"),
+                        d.optBoolean("pinned", false),
+                    ) ?: return Http.err(r, 400, "empty_title")
+                }
+                StudioStageActivity.refreshBoardIfOpen()
                 Http.json(r, JSONObject().put("ok", true).put("snapshot", StudioDb.snapshotJson()))
             }
             "/api/blackbox/clear" -> {
@@ -634,6 +842,12 @@ class Api(private val ctx: Context) {
                 .put("port", Cfg.activePort)
                 .put("clients", wsClients.size)
                 .put("root", RootBridge.alive)
+                .put("priv_mode", RootBridge.privMode)
+                .put("uid", RootBridge.uid)
+                .put("adb_connected", AdbBridge.connected)
+                .put("input", InputService.inst != null)
+                .put("phone_text_scale", Cfg.phoneTextScale.toDouble())
+                .put("dex_text_scale", Cfg.dexTextScale.toDouble())
                 .put("set_display_id", RootBridge.supportsDisplayId)
                 .put("capture_mode", Screen.mode)
                 .put("screen", Screen.running)
@@ -678,7 +892,9 @@ class Api(private val ctx: Context) {
                                         "media_control", "get_status", "set_quality", "set_control_mode", "switch_display",
                                         "show_qr", "restart_server", "kiosk_start", "kiosk_stop", "kiosk_pause",
                                         "kiosk_resume", "kiosk_next", "kiosk_prev", "kiosk_play_item",
-                                        "set_kiosk_config", "rescan_folders"
+                                        "set_kiosk_config", "db_apply_settings", "rescan_folders",
+                                        "show_board", "add_note", "toggle_note", "pin_note", "delete_note",
+                                        "adb_connect", "adb_exec", "run_custom_cmd", "force_restart"
                                     )) {
                                     val outObj = res.payload.put("type", "ack").put("tid", tid)
                                     if (cidSeq > 0L) outObj.put("_cid", cidSeq)

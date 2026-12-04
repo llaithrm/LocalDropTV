@@ -108,9 +108,43 @@ object CommandRouter {
                 StudioDb.deletePlaylistItem(params.optLong("id", -1L))
                 Result(true, JSONObject().put("action", "delete_media_item").put("ok", true))
             }
-            "set_kiosk_config" -> {
+            "set_kiosk_config", "db_apply_settings" -> {
                 StudioDb.setConfigBulk(params)
-                Result(true, JSONObject().put("action", "set_kiosk_config").put("ok", true).put("config", StudioDb.configJson()))
+                StudioStageActivity.refreshBoardIfOpen()
+                Result(true, JSONObject().put("action", action).put("ok", true).put("config", StudioDb.configJson()))
+            }
+            "show_board" -> {
+                StudioDb.setConfig("kiosk_state", "playing")
+                StudioDb.setConfig("board_enabled", "1")
+                StudioStageActivity.launchBoard(ctx)
+                Result(true, JSONObject().put("action", "show_board").put("ok", true).put("display", st.displayId))
+            }
+            "add_note" -> {
+                val note = StudioDb.addOrUpdateNote(
+                    params.optLong("id", -1L),
+                    params.optString("title", params.optString("text", "")),
+                    params.optString("body", ""),
+                    params.optString("time_label", params.optString("time", "")),
+                    params.optString("kind", "note"),
+                    params.optBoolean("pinned", false),
+                )
+                StudioStageActivity.refreshBoardIfOpen()
+                Result(note != null, JSONObject().put("action", "add_note").put("ok", note != null).put("note", note?.toJson() ?: JSONObject()))
+            }
+            "toggle_note" -> {
+                StudioDb.toggleNote(params.optLong("id", -1L), params.optBoolean("enabled", true))
+                StudioStageActivity.refreshBoardIfOpen()
+                Result(true, JSONObject().put("action", "toggle_note").put("ok", true))
+            }
+            "pin_note" -> {
+                StudioDb.pinNote(params.optLong("id", -1L), params.optBoolean("pinned", true))
+                StudioStageActivity.refreshBoardIfOpen()
+                Result(true, JSONObject().put("action", "pin_note").put("ok", true))
+            }
+            "delete_note" -> {
+                StudioDb.deleteNote(params.optLong("id", -1L))
+                StudioStageActivity.refreshBoardIfOpen()
+                Result(true, JSONObject().put("action", "delete_note").put("ok", true))
             }
             "show_overlay" -> {
                 val visible = params.optBoolean("visible", true)

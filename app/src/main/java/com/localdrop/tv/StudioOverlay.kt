@@ -90,12 +90,12 @@ object StudioOverlay {
                     }
                     val t = TextView(dctx).apply {
                         setTextColor(Color.WHITE)
-                        textSize = 20f
+                        textSize = Ui.scaledSp(dctx, 20f)
                         setTypeface(null, Typeface.BOLD)
                     }
                     val s = TextView(dctx).apply {
                         setTextColor(Color.rgb(226, 232, 240))
-                        textSize = 14f
+                        textSize = Ui.scaledSp(dctx, 14f)
                     }
                     box.addView(t)
                     box.addView(s)

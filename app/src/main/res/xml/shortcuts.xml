@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="kiosk_start"
+        android:enabled="true"
+        android:icon="@drawable/ic_app"
+        android:shortcutShortLabel="@string/sc_kiosk_short"
+        android:shortcutLongLabel="@string/sc_kiosk_long">
+        <intent
+            android:action="com.localdrop.tv.ACTION_KIOSK"
+            android:targetPackage="com.localdrop.tv"
+            android:targetClass="com.localdrop.tv.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="notes_board"
+        android:enabled="true"
+        android:icon="@drawable/ic_app"
+        android:shortcutShortLabel="@string/sc_board_short"
+        android:shortcutLongLabel="@string/sc_board_long">
+        <intent
+            android:action="com.localdrop.tv.ACTION_BOARD"
+            android:targetPackage="com.localdrop.tv"
+            android:targetClass="com.localdrop.tv.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="show_qr"
+        android:enabled="true"
+        android:icon="@drawable/ic_app"
+        android:shortcutShortLabel="@string/sc_qr_short"
+        android:shortcutLongLabel="@string/sc_qr_long">
+        <intent
+            android:action="com.localdrop.tv.ACTION_QR"
+            android:targetPackage="com.localdrop.tv"
+            android:targetClass="com.localdrop.tv.MainActivity" />
+    </shortcut>
+</shortcuts>

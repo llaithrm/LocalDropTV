@@ -218,9 +218,53 @@ object Net {
         }
     }
 
-    /** Looks for LocalDrop servers on every local /24 network (about 2 seconds). */
+    /** Looks for LocalDrop servers via instant UDP beacon probes + /24 subnet HTTP sweep. */
     fun scan(port: Int, found: (Host) -> Unit) {
         val mine = Util.ips().toSet()
+        // 1) Fast UDP probe to DiscoveryBeacon (8764) for instant zero-config detection
+        try {
+            val probe = "DISCOVER_LOCALDROP".toByteArray(Charsets.UTF_8)
+            java.net.DatagramSocket().use { ds ->
+                ds.broadcast = true
+                ds.soTimeout = 300
+                try {
+                    ds.send(java.net.DatagramPacket(probe, probe.size, java.net.InetAddress.getByName("255.255.255.255"), DiscoveryBeacon.UDP_PORT))
+                } catch (_: Exception) {}
+                val ifs = java.net.NetworkInterface.getNetworkInterfaces()
+                if (ifs != null) {
+                    for (ni in java.util.Collections.list(ifs)) {
+                        if (!ni.isUp || ni.isLoopback) continue
+                        for (ia in ni.interfaceAddresses) {
+                            val bc = ia.broadcast ?: continue
+                            try { ds.send(java.net.DatagramPacket(probe, probe.size, bc, DiscoveryBeacon.UDP_PORT)) } catch (_: Exception) {}
+                        }
+                    }
+                }
+                val deadline = System.currentTimeMillis() + 1400L
+                val buf = ByteArray(2048)
+                while (System.currentTimeMillis() < deadline) {
+                    try {
+                        val p = java.net.DatagramPacket(buf, buf.size)
+                        ds.receive(p)
+                        val txt = String(p.data, 0, p.length, Charsets.UTF_8)
+                        val j = JSONObject(txt)
+                        if (j.optString("app") == "localdrop") {
+                            val hostIp = j.optString("ip", p.address?.hostAddress ?: "").ifEmpty { p.address?.hostAddress ?: "" }
+                            val hostPort = j.optInt("port", port)
+                            if (hostIp.isNotEmpty() && hostIp !in mine) {
+                                found(Host.fromPing(hostIp, hostPort, j))
+                            }
+                        }
+                    } catch (_: java.net.SocketTimeoutException) {
+                        break
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        // 2) Full /24 HTTP sweep fallback across local interfaces
         val subnets = Util.ips().map { it.substringBeforeLast('.') }.distinct()
         val pool = Executors.newFixedThreadPool(48)
         for (sn in subnets) {

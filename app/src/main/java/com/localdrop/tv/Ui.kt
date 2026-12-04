@@ -45,6 +45,25 @@ object Ui {
 
     val main = Handler(Looper.getMainLooper())
 
+    fun isDexDisplay(ctx: Context): Boolean {
+        return try {
+            val did = Util.currentDisplayId(ctx)
+            if (did != android.view.Display.DEFAULT_DISPLAY) return true
+            (ctx.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK) ==
+                android.content.res.Configuration.UI_MODE_TYPE_DESK
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun textScale(ctx: Context): Float = try {
+        if (isDexDisplay(ctx)) Cfg.dexTextScale else Cfg.phoneTextScale
+    } catch (_: Exception) {
+        1.0f
+    }
+
+    fun scaledSp(ctx: Context, sp: Float): Float = (sp * textScale(ctx)).coerceIn(9f, 44f)
+
     fun dp(ctx: Context, v: Int): Int = Math.round(v * ctx.resources.displayMetrics.density)
 
     fun screenWdp(ctx: Context): Int = ctx.resources.configuration.screenWidthDp
@@ -101,7 +120,7 @@ object Ui {
     fun text(ctx: Context, s: CharSequence, size: Float = 15f, color: Int = TEXT, bold: Boolean = false): TextView {
         val t = TextView(ctx)
         t.text = s
-        t.textSize = size
+        t.textSize = scaledSp(ctx, size)
         t.setTextColor(color)
         if (bold) t.setTypeface(t.typeface, Typeface.BOLD)
         t.setPadding(0, dp(ctx, 2), 0, dp(ctx, 2))
@@ -111,7 +130,7 @@ object Ui {
     fun pill(ctx: Context, label: CharSequence, bgColor: Int, textColor: Int, strokeColor: Int = 0): TextView {
         val t = TextView(ctx)
         t.text = label
-        t.textSize = 12f
+        t.textSize = scaledSp(ctx, 12f)
         t.setTextColor(textColor)
         t.setTypeface(t.typeface, Typeface.BOLD)
         t.background = round(bgColor, dp(ctx, 99).toFloat(), if (strokeColor != 0) dp(ctx, 1).coerceAtLeast(1) else 0, strokeColor)
@@ -130,7 +149,7 @@ object Ui {
         val b = Button(ctx)
         b.text = label
         b.isAllCaps = false
-        b.textSize = 14f
+        b.textSize = scaledSp(ctx, 14f)
         b.setTextColor(Color.WHITE)
         b.minHeight = dp(ctx, 42)
         b.minimumHeight = dp(ctx, 42)
@@ -154,7 +173,7 @@ object Ui {
         e.setText(initial)
         e.setSingleLine(singleLine)
         if (!singleLine) e.minLines = 3
-        e.textSize = 14f
+        e.textSize = scaledSp(ctx, 14f)
         e.setTextColor(TEXT)
         e.setHintTextColor(MUTED)
         if (password) e.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD

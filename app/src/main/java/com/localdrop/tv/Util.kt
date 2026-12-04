@@ -228,6 +228,15 @@ object Cfg {
         get() = p().getFloat("sens", 1.6f)
         set(v) = p().edit().putFloat("sens", v.coerceIn(0.5f, 4f)).apply()
 
+    /** Per-display text scaling (Phone D0 vs DeX / TV external display). */
+    var phoneTextScale: Float
+        get() = p().getFloat("phone_text_scale", 1.0f).coerceIn(0.75f, 1.8f)
+        set(v) = p().edit().putFloat("phone_text_scale", v.coerceIn(0.75f, 1.8f)).apply()
+
+    var dexTextScale: Float
+        get() = p().getFloat("dex_text_scale", 1.45f).coerceIn(1.0f, 2.2f)
+        set(v) = p().edit().putFloat("dex_text_scale", v.coerceIn(1.0f, 2.2f)).apply()
+
     /** Default control mode on the control screen: true = direct touch, false = mouse. */
     var directTouch: Boolean
         get() = p().getBoolean("direct_touch", true)

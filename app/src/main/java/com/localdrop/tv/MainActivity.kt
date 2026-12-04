@@ -127,9 +127,20 @@ class MainActivity : Activity() {
         showTab(tab)
         if ((auto || Cfg.autoScreen) && !Screen.running && !RootBridge.alive) startScreen()
         if (!Cfg.firstLaunchDone) Cfg.firstLaunchDone = true
+        handleLauncherShortcut(intent)
         if (!qrShownThisLaunch && Cfg.showQrOnLaunch) {
             qrShownThisLaunch = true
             Ui.main.postDelayed({ showQrPopupDialog() }, 350)
+        }
+    }
+
+    fun syncKeepScreenOnFromDb() = syncKeepScreenOnFlag()
+
+    private fun handleLauncherShortcut(i: Intent?) {
+        when (i?.action) {
+            "com.localdrop.tv.ACTION_KIOSK" -> CommandRouter.onCommand(this, "kiosk_start", org.json.JSONObject())
+            "com.localdrop.tv.ACTION_BOARD" -> CommandRouter.onCommand(this, "show_board", org.json.JSONObject())
+            "com.localdrop.tv.ACTION_QR" -> Ui.main.postDelayed({ showQrPopupDialog() }, 250)
         }
     }
 
@@ -146,6 +157,7 @@ class MainActivity : Activity() {
             startScreen()
         }
         if (intent?.hasExtra(EXTRA_TAB) == true) showTab(intent.getIntExtra(EXTRA_TAB, TAB_DEVICES))
+        handleLauncherShortcut(intent)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -950,8 +962,16 @@ class MainActivity : Activity() {
         emoji.gravity = Gravity.CENTER
         iconBox.addView(emoji, FrameLayout.LayoutParams(sz, sz))
         iconBox.addView(iv, FrameLayout.LayoutParams(sz, sz))
+        if (item.category == "video") {
+            val playBadge = Ui.text(this, "▶", 12f, Color.WHITE, true).apply {
+                gravity = Gravity.CENTER
+                setBackgroundColor(Color.argb(150, 0, 0, 0))
+                setPadding(Ui.dp(this@MainActivity, 5), 0, Ui.dp(this@MainActivity, 5), 0)
+            }
+            iconBox.addView(playBadge, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END))
+        }
         row.addView(iconBox, LinearLayout.LayoutParams(sz, sz))
-        if (item.category == "image" && item.path.isNotEmpty()) loadThumb(item.path, iv)
+        if ((item.category == "image" || item.category == "video") && item.path.isNotEmpty()) loadThumb(item.path, iv)
 
         val col = Ui.vbox(this)
         col.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 4), 0)
@@ -1023,18 +1043,8 @@ class MainActivity : Activity() {
             return
         }
         bg.execute {
-            val b = try {
-                val o = BitmapFactory.Options()
-                o.inJustDecodeBounds = true
-                BitmapFactory.decodeFile(path, o)
-                var sample = 1
-                while (o.outWidth / sample > 160 || o.outHeight / sample > 160) sample *= 2
-                val o2 = BitmapFactory.Options()
-                o2.inSampleSize = sample
-                BitmapFactory.decodeFile(path, o2)
-            } catch (_: Exception) {
-                null
-            }
+            val bytes = Store.thumbnailBytes(this, File(path))
+            val b = if (bytes != null) try { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) } catch (_: Exception) { null } else null
             Ui.main.post {
                 thumbs[path] = b
                 if (b != null) iv.setImageBitmap(b)
@@ -1421,6 +1431,31 @@ Samsung S8+ / One UI Keep-Alive Checklist:
             .show()
     }
 
+    private fun pinAppShortcut() {
+        val launch = Intent(this, MainActivity::class.java).apply {
+            action = Intent.ACTION_MAIN
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val sm = getSystemService(android.content.pm.ShortcutManager::class.java)
+                if (sm != null && sm.isRequestPinShortcutSupported) {
+                    val info = android.content.pm.ShortcutInfo.Builder(this, "pin_localdrop_studio")
+                        .setShortLabel("LocalDrop TV")
+                        .setLongLabel("LocalDrop TV Studio")
+                        .setIcon(android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_app))
+                        .setIntent(launch)
+                        .build()
+                    val ok = sm.requestPinShortcut(info, null)
+                    Ui.toast(this, if (ok) "اختر «إضافة» لتثبيت أيقونة LocalDrop TV" else "اضغط مطولاً على أيقونة التطبيق لإظهار الاختصارات")
+                    return
+                }
+            } catch (_: Exception) {}
+        }
+        Ui.toast(this, "اضغط مطولاً على أيقونة LocalDrop TV لتثبيت الاختصار على الشاشة")
+    }
+
     // ================================================================== settings
     private fun settingsTab() {
         // Live Server Status Card (Part 2)
@@ -1640,6 +1675,51 @@ Samsung S8+ / One UI Keep-Alive Checklist:
             override fun onStopTrackingTouch(b: SeekBar?) {}
         })
         c3.addView(sb)
+        c3.addView(Ui.divider(this))
+
+        val phScaleLabel = Ui.text(this, "حجم النص على الهاتف (D0): ${String.format(Locale.US, "%.2fx", Cfg.phoneTextScale)}", 13.5f, Ui.TEXT, true)
+        c3.addView(phScaleLabel)
+        val phSb = SeekBar(this).apply {
+            max = 20 // 0.80 .. 1.80
+            progress = ((Cfg.phoneTextScale - 0.8f) * 20).toInt().coerceIn(0, 20)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(b: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        val sc = 0.8f + p * 0.05f
+                        Cfg.phoneTextScale = sc
+                        phScaleLabel.text = "حجم النص على الهاتف (D0): ${String.format(Locale.US, "%.2fx", sc)}"
+                    }
+                }
+                override fun onStartTrackingTouch(b: SeekBar?) {}
+                override fun onStopTrackingTouch(b: SeekBar?) {
+                    StudioDb.setConfig("phone_text_scale", String.format(Locale.US, "%.2f", Cfg.phoneTextScale))
+                    buildShell(); showTab(TAB_SETTINGS)
+                }
+            })
+        }
+        c3.addView(phSb)
+
+        val dxScaleLabel = Ui.text(this, "حجم النص على شاشة DeX / التلفاز: ${String.format(Locale.US, "%.2fx", Cfg.dexTextScale)}", 13.5f, Ui.TEXT, true)
+        c3.addView(dxScaleLabel)
+        val dxSb = SeekBar(this).apply {
+            max = 24 // 1.00 .. 2.20
+            progress = ((Cfg.dexTextScale - 1.0f) * 20).toInt().coerceIn(0, 24)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(b: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        val sc = 1.0f + p * 0.05f
+                        Cfg.dexTextScale = sc
+                        dxScaleLabel.text = "حجم النص على شاشة DeX / التلفاز: ${String.format(Locale.US, "%.2fx", sc)}"
+                    }
+                }
+                override fun onStartTrackingTouch(b: SeekBar?) {}
+                override fun onStopTrackingTouch(b: SeekBar?) {
+                    StudioDb.setConfig("dex_text_scale", String.format(Locale.US, "%.2f", Cfg.dexTextScale))
+                    buildShell(); showTab(TAB_SETTINGS)
+                }
+            })
+        }
+        c3.addView(dxSb)
 
         // Card 4: Permissions, Battery Optimization, One UI Guide
         val c4 = Ui.card(this, 14)
@@ -1670,6 +1750,9 @@ Samsung S8+ / One UI Keep-Alive Checklist:
         c4.addView(sysRow2)
         c4.addView(Ui.full(Ui.button(this, "📦 الصندوق الأسود (تشخيص وتصدير)", Ui.ACCENT) {
             showBlackBoxDialog()
+        }, 4))
+        c4.addView(Ui.full(Ui.button(this, "📌 تثبيت أيقونة اختصار على الرئيسية / DeX", Ui.CARD2) {
+            pinAppShortcut()
         }, 4))
         c4.addView(Ui.divider(this))
         c4.addView(Ui.text(this, "LocalDrop TV Studio ${Cfg.VERSION}  ·  ${Build.MODEL}  ·  Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})", 12f, Ui.MUTED))
@@ -1712,7 +1795,12 @@ Samsung S8+ / One UI Keep-Alive Checklist:
 
         cKiosk.addView(Ui.text(this, "نوع تشغيل الكشك", 13.5f, Ui.TEXT, true))
         val kmRg = RadioGroup(this)
-        val kmOpts = listOf("mixed" to "مختلط (صور + فيديو)", "photo" to "صور فقط", "video" to "فيديو فقط")
+        val kmOpts = listOf(
+            "mixed" to "مختلط (صور + فيديو)",
+            "photo" to "صور فقط",
+            "video" to "فيديو فقط",
+            "board" to "لوحة الملاحظات والمواعيد فقط",
+        )
         for ((i, pair) in kmOpts.withIndex()) {
             val rb = RadioButton(this).apply {
                 id = 3100 + i
@@ -1724,7 +1812,7 @@ Samsung S8+ / One UI Keep-Alive Checklist:
         val curKm = kmOpts.indexOfFirst { it.first == StudioDb.kioskMode() }.coerceAtLeast(0)
         kmRg.check(3100 + curKm)
         kmRg.setOnCheckedChangeListener { _, id ->
-            StudioDb.setConfig("kiosk_mode", kmOpts[(id - 3100).coerceIn(0, 2)].first)
+            StudioDb.setConfig("kiosk_mode", kmOpts[(id - 3100).coerceIn(0, 3)].first)
         }
         cKiosk.addView(kmRg)
 
@@ -1756,13 +1844,67 @@ Samsung S8+ / One UI Keep-Alive Checklist:
 
         val kActRow = Ui.hbox(this)
         kActRow.setPadding(0, Ui.dp(this, 8), 0, 0)
-        kActRow.addView(Ui.weight(Ui.button(this, "▶ تشغيل الكشك الآن", Ui.ACCENT) {
+        kActRow.addView(Ui.weight(Ui.button(this, "▶ تشغيل الكشك", Ui.ACCENT) {
             CommandRouter.onCommand(this, "kiosk_start", org.json.JSONObject())
         }))
-        kActRow.addView(Ui.weight(Ui.button(this, "⏹ إيقاف الكشك", Ui.RED_DIM) {
+        kActRow.addView(Ui.weight(Ui.button(this, "📋 لوحة المواعيد", Ui.CARD2) {
+            CommandRouter.onCommand(this, "show_board", org.json.JSONObject())
+        }))
+        kActRow.addView(Ui.weight(Ui.button(this, "⏹ إيقاف", Ui.RED_DIM) {
             CommandRouter.onCommand(this, "kiosk_stop", org.json.JSONObject())
         }))
         cKiosk.addView(kActRow)
+        cKiosk.addView(Ui.divider(this))
+
+        cKiosk.addView(Ui.section(this, "📋 لوحة الملاحظات والمواعيد (تُعرض مباشرة على الشاشة)"))
+        cKiosk.addView(Ui.switchRow(this, "إظهار لوحة الملاحظات والمواعيد على الكشك", "تظهر بجانب العرض أو كلوحة مواعيد على DeX والهاتف", StudioDb.boardEnabled()) {
+            StudioDb.setConfig("board_enabled", if (it) "1" else "0")
+            StudioStageActivity.refreshBoardIfOpen()
+        })
+        val nTitleInp = Ui.inputField(this, "عنوان الملاحظة / الموعد", "", false, true)
+        val nTimeInp = Ui.inputField(this, "الوقت/التاريخ (مثال: 10:30 ص · الخميس)", "", false, true)
+        val nBodyInp = Ui.inputField(this, "تفاصيل اختيارية...", "", false, true)
+        val nKindRg = RadioGroup(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf("appointment" to "📅 موعد", "note" to "📝 ملاحظة", "urgent" to "🚨 عاجل").forEachIndexed { idx, p ->
+            nKindRg.addView(RadioButton(this).apply { id = 4200 + idx; text = p.second; setTextColor(Ui.TEXT) })
+        }
+        nKindRg.check(4200)
+        cKiosk.addView(nKindRg)
+        cKiosk.addView(nTitleInp)
+        cKiosk.addView(nTimeInp)
+        cKiosk.addView(nBodyInp)
+        cKiosk.addView(Ui.full(Ui.button(this, "➕ إضافة وعرض مباشرة على الكشك", Ui.ACCENT) {
+            val k = when (nKindRg.checkedRadioButtonId) {
+                4202 -> "urgent"
+                4201 -> "note"
+                else -> "appointment"
+            }
+            val added = StudioDb.addOrUpdateNote(-1L, nTitleInp.text.toString(), nBodyInp.text.toString(), nTimeInp.text.toString(), k, k == "urgent")
+            if (added != null) {
+                StudioStageActivity.refreshBoardIfOpen()
+                Ui.toast(this, "تمت الإضافة للوحة ✓")
+                showTab(TAB_SETTINGS)
+            } else Ui.toast(this, "اكتب عنوان الملاحظة أو الموعد أولاً")
+        }, 4))
+        for (nt in StudioDb.listNotes()) {
+            val nr = Ui.hbox(this)
+            nr.setPadding(0, Ui.dp(this, 3), 0, Ui.dp(this, 3))
+            val tag = if (nt.kind == "urgent") "🚨" else if (nt.kind == "appointment") "📅" else "📝"
+            val tm = if (nt.timeLabel.isNotEmpty()) " (${nt.timeLabel})" else ""
+            nr.addView(Ui.text(this, "$tag ${nt.title}$tm", 12f, if (nt.enabled) Ui.TEXT else Ui.MUTED),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            nr.addView(Ui.button(this, if (nt.enabled) "✓" else "✕", Ui.CARD2) {
+                StudioDb.toggleNote(nt.id, !nt.enabled)
+                StudioStageActivity.refreshBoardIfOpen()
+                showTab(TAB_SETTINGS)
+            }.also { it.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0) })
+            nr.addView(Ui.button(this, "🗑", Ui.RED_DIM) {
+                StudioDb.deleteNote(nt.id)
+                StudioStageActivity.refreshBoardIfOpen()
+                showTab(TAB_SETTINGS)
+            }.also { it.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0) })
+            cKiosk.addView(nr)
+        }
 
         content.addView(c0)
         content.addView(cKiosk)

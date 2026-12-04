@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LocalDrop TV</string>
+    <string name="sc_kiosk_short">شاشة الكشك</string>
+    <string name="sc_kiosk_long">تشغيل الكشك (TV / DeX)</string>
+    <string name="sc_board_short">لوحة المواعيد</string>
+    <string name="sc_board_long">عرض لوحة الملاحظات والمواعيد</string>
+    <string name="sc_qr_short">إظهار QR</string>
+    <string name="sc_qr_long">عرض رمز QR للاتصال</string>
     <string name="acc_label">LocalDrop TV - التحكم عن بعد</string>
     <string name="acc_desc">يسمح للأجهزة الأخرى في نفس الشبكة باللمس والنقر والكتابة واستخدام الأزرار على هذا الجهاز عبر LocalDrop TV.</string>
 

@@ -187,8 +187,9 @@ main{flex:1;min-height:0;display:grid;gap:10px;padding:10px;overflow:hidden}
 .files-wrap.grid{grid-template-columns:repeat(auto-fill,minmax(155px,1fr))}
 .files-wrap.list{grid-template-columns:1fr}
 .fcard{background:var(--surface2);border:1px solid var(--line);border-radius:13px;overflow:hidden;display:flex;flex-direction:column}
-.fthumb{height:110px;background:var(--bg);display:flex;align-items:center;justify-content:center;overflow:hidden;cursor:pointer;border-bottom:1px solid var(--line)}
+.fthumb{height:110px;background:var(--bg);display:flex;align-items:center;justify-content:center;overflow:hidden;cursor:pointer;border-bottom:1px solid var(--line);position:relative}
 .fthumb img{width:100%;height:100%;object-fit:cover;display:block}
+.fplay-badge{position:absolute;inset-inline-start:6px;bottom:6px;background:rgba(2,6,23,.82);color:#fff;font-size:10px;font-weight:800;padding:2px 6px;border-radius:6px;border:1px solid rgba(255,255,255,.18);display:inline-flex;align-items:center;gap:3px;pointer-events:none}
 .ftype-box{display:flex;flex-direction:column;align-items:center;gap:4px}
 .ftype-ico{font-size:30px;line-height:1}
 .ftype-ext{font-size:10.5px;font-weight:800;padding:2px 7px;border-radius:6px;direction:ltr;color:#fff}
@@ -569,11 +570,14 @@ main{flex:1;min-height:0;display:grid;gap:10px;padding:10px;overflow:hidden}
   color:#e2e8f0;font-family:inherit;font-size:12px;font-weight:800;cursor:pointer;touch-action:manipulation;white-space:nowrap;
 }
 .fs-android-bar button:active{background:#0d9488;border-color:#2dd4bf;color:#fff}
-.apps-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:6px;max-height:220px;overflow:auto}
+.apps-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:6px;max-height:240px;overflow:auto}
 .app-pill{
-  display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:8px 10px;border-radius:10px;
+  display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:10px;
   border:1px solid var(--line);background:var(--surface2);color:var(--ink);cursor:pointer;text-align:right;font-family:inherit;
 }
+.app-pill.self{border-color:#0ea5e9;background:rgba(14,165,233,.13)}
+.app-pill img{width:28px;height:28px;border-radius:7px;flex:none;object-fit:contain;background:rgba(255,255,255,.06)}
+.app-pill .ap-txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
 .app-pill:active,.app-pill:hover{border-color:var(--brand);background:var(--soft)}
 .app-pill b{font-size:12.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%}
 .app-pill small{font-size:10px;color:var(--muted);direction:ltr;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%}
@@ -686,7 +690,7 @@ input[type=checkbox]{accent-color:var(--brand)}
           <button class="btn sm" id="btnOpenFolder" hidden>📁 المجلد</button>
         </div>
         <button class="btn sm" id="btnGuest" hidden style="width:100%;background:linear-gradient(135deg,#0d9488,#7c3aed);color:#fff;border:0">🔒 QR للاستلام والإرسال الخاص</button>
-        <a class="btn sm" style="width:100%" href="/finder.html?dl=1" download="LocalDrop_Finder.html">🔍 ملف البحث للهاتف</a>
+        <a class="btn sm" style="width:100%" href="/api/finder/download" download="localdrop_finder.html">🔍 تنزيل ملف البحث (HTML)</a>
         <div id="folderHint" style="font-size:10.5px;color:var(--muted);direction:ltr;word-break:break-all"></div>
       </div>
     </div>
@@ -888,6 +892,7 @@ input[type=checkbox]{accent-color:var(--brand)}
               <option value="mixed">🎞️ مختلط (صور + فيديو)</option>
               <option value="photo">🖼️ صور فقط</option>
               <option value="video">🎬 فيديو فقط</option>
+              <option value="board">📋 لوحة الملاحظات والمواعيد فقط</option>
             </select>
             <input id="kioskSecInp" type="number" min="1" max="3600" value="6" style="max-width:85px" title="مدة عرض الصورة بالثواني">
             <button class="btn sm" onclick="kioskSaveConfig()">💾 حفظ المدة</button>
@@ -909,6 +914,72 @@ input[type=checkbox]{accent-color:var(--brand)}
           <div style="font-size:11.5px;font-weight:800;color:#e2e8f0;margin-top:4px">🎞️ قائمة تشغيل قاعدة البيانات (<span id="kioskPlCount">0</span>):</div>
           <div id="kioskPlaylistBox" style="display:flex;flex-direction:column;gap:4px;max-height:190px;overflow-y:auto"></div>
           <div style="font-size:11px;color:var(--muted)" id="kioskQueueSummary"></div>
+        </div>
+
+        <div class="st-sec" id="boardDbSection">
+          <div class="st-hd">
+            <span>5️⃣ [لوحة الملاحظات والمواعيد على شاشة الكشك]</span>
+            <button class="btn primary sm" onclick="enqueueDbCmd('show_board')">📋 عرض اللوحة (TV)</button>
+          </div>
+          <div class="st-row" style="font-size:12px;color:#cbd5e1">
+            <label><input type="checkbox" id="boardEnabledChk" checked onchange="kioskSaveConfig()"> إظهار اللوحة بالكشك</label>
+            <select id="boardLayoutSel" onchange="kioskSaveConfig()" style="max-width:170px">
+              <option value="side">📐 بجانب العرض</option>
+              <option value="full">📋 لوحة كاملة</option>
+              <option value="banner">📢 شريط أسفل العرض</option>
+            </select>
+            <input id="boardTitleInp" placeholder="عنوان اللوحة" value="لوحة الملاحظات والمواعيد">
+            <button class="btn sm" onclick="kioskSaveConfig()">💾</button>
+          </div>
+          <div class="st-row">
+            <input id="noteTitleInp" placeholder="عنوان الموعد أو الملاحظة">
+            <input id="noteTimeInp" placeholder="الوقت/التاريخ (مثال: 4:30 م)" style="max-width:170px">
+            <select id="noteKindSel" style="max-width:130px">
+              <option value="appointment">📅 موعد</option>
+              <option value="note">📝 ملاحظة</option>
+              <option value="urgent">🚨 عاجل</option>
+            </select>
+          </div>
+          <div class="st-row">
+            <input id="noteBodyInp" placeholder="تفاصيل إضافية (اختياري)">
+            <button class="btn primary sm" onclick="dbAddNote()">➕ إضافة وعرض على الشاشة</button>
+          </div>
+          <div id="studioNotesList" style="display:flex;flex-direction:column;gap:5px;max-height:190px;overflow-y:auto"></div>
+        </div>
+
+        <div class="st-sec" id="dbSysSection">
+          <div class="st-hd">
+            <span>6️⃣ [ضبط البرنامج والنصوص عبر قاعدة البيانات]</span>
+            <button class="btn primary sm" onclick="dbSysSaveConfig()">💾 حفظ وتنفيذ على البرنامج</button>
+          </div>
+          <div class="st-row" style="font-size:12px;color:#e2e8f0">
+            <label style="flex:1;min-width:190px">📱 حجم نص الهاتف: <b id="dbPhoneScaleVal">100%</b>
+              <input id="dbPhoneScale" type="range" min="0.75" max="1.80" step="0.05" value="1.0" oninput="if($('#dbPhoneScaleVal'))$('#dbPhoneScaleVal').textContent=Math.round(this.value*100)+'%'">
+            </label>
+            <label style="flex:1;min-width:190px">🖥️ حجم نص DeX / التلفاز: <b id="dbDexScaleVal">145%</b>
+              <input id="dbDexScale" type="range" min="1.00" max="2.20" step="0.05" value="1.45" oninput="if($('#dbDexScaleVal'))$('#dbDexScaleVal').textContent=Math.round(this.value*100)+'%'">
+            </label>
+          </div>
+          <div class="st-row" style="font-size:12px">
+            <select id="dbCtrlModeSel">
+              <option value="dex">🖥️ التحكم بـ DeX / التلفاز</option>
+              <option value="phone">📱 التحكم بشاشة الهاتف</option>
+            </select>
+            <select id="dbQualitySel">
+              <option value="low">جودة: منخفضة (أسرع)</option>
+              <option value="medium">جودة: متوسطة</option>
+              <option value="high">جودة: عالية</option>
+            </select>
+            <select id="dbInputSel">
+              <option value="mouse">إدخال: ماوس 🖱️</option>
+              <option value="touch">إدخال: لمس مباشر 👆</option>
+            </select>
+          </div>
+          <div class="st-row" style="font-size:12px;color:#cbd5e1">
+            <label><input type="checkbox" id="dbDexPadChk"> DeX مثل لوحة اللمس (D0 فقط)</label>
+            <label><input type="checkbox" id="dbKeepOnChk"> إبقاء الشاشة مضاءة</label>
+            <label><input type="checkbox" id="dbAutoHealChk"> إصلاح ذاتي عند التهنج</label>
+          </div>
         </div>
       </div>
 
@@ -1309,6 +1380,7 @@ input[type=checkbox]{accent-color:var(--brand)}
         <button class="btn sm" onclick="reindexNow()">🔄 إعادة الفهرسة</button>
         <a class="btn sm" href="/api/export-chat" download="localdrop_chat.txt">⬇ تصدير المحادثة</a>
         <a class="btn sm" href="/api/blackbox/download" download="localdrop_blackbox.txt" onclick="return downloadBlackBoxMerged(event)">📦 الصندوق الأسود</a>
+        <a class="btn sm" href="/api/finder/download" download="localdrop_finder.html">🔍 ملف الباحث HTML</a>
       </div>
       <details id="advCmdDetails" style="background:var(--surface2);border:1px solid var(--line);border-radius:10px;padding:8px 10px">
         <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--muted)">🛠️ خيارات متقدمة (ADB عبر الشبكة · أوامر مخصصة · إصلاح ذاتي)</summary>
@@ -1751,6 +1823,35 @@ async function loadStudioDb(force){
     if($('#kioskStatePill'))$('#kioskStatePill').textContent=(cfg.kiosk_state||'stopped').toUpperCase();
     if($('#kioskNowPlaying'))$('#kioskNowPlaying').textContent=cfg.kiosk_now_playing_title?('Now playing: '+cfg.kiosk_now_playing_title):'';
 
+    if($('#boardEnabledChk'))$('#boardEnabledChk').checked=cfg.board_enabled!=='0';
+    if($('#boardLayoutSel'))$('#boardLayoutSel').value=cfg.board_layout||'side';
+    if($('#boardTitleInp')&&document.activeElement!==$('#boardTitleInp'))$('#boardTitleInp').value=cfg.board_title||'لوحة الملاحظات والمواعيد';
+
+    const pSc=parseFloat(cfg.phone_text_scale||'1.0')||1.0;
+    const dSc=parseFloat(cfg.dex_text_scale||'1.45')||1.45;
+    if($('#dbPhoneScale')&&document.activeElement!==$('#dbPhoneScale'))$('#dbPhoneScale').value=String(pSc);
+    if($('#dbPhoneScaleVal'))$('#dbPhoneScaleVal').textContent=Math.round(pSc*100)+'%';
+    if($('#dbDexScale')&&document.activeElement!==$('#dbDexScale'))$('#dbDexScale').value=String(dSc);
+    if($('#dbDexScaleVal'))$('#dbDexScaleVal').textContent=Math.round(dSc*100)+'%';
+    if($('#dbCtrlModeSel'))$('#dbCtrlModeSel').value=cfg.app_control_mode||'dex';
+    if($('#dbQualitySel'))$('#dbQualitySel').value=cfg.app_quality||'medium';
+    if($('#dbInputSel'))$('#dbInputSel').value=cfg.app_input_mode||'mouse';
+    if($('#dbDexPadChk'))$('#dbDexPadChk').checked=cfg.app_dex_pad==='1';
+    if($('#dbKeepOnChk'))$('#dbKeepOnChk').checked=cfg.app_keep_screen_on!=='0';
+    if($('#dbAutoHealChk'))$('#dbAutoHealChk').checked=cfg.app_auto_force_restart==='1';
+
+    const nBox=$('#studioNotesList'),nl=d.notes||[];
+    if(nBox){
+      const kBadge=k=>k==='urgent'?'🚨':(k==='appointment'?'📅':'📝');
+      nBox.innerHTML=nl.length?nl.map(n=>`<div style="display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.04);padding:6px 8px;border-radius:8px;font-size:11.5px;opacity:${n.enabled?1:.5}">
+        <span>${n.pinned?'📌 ':''}${kBadge(n.kind)}</span>
+        <div style="flex:1;min-width:0"><b style="color:#fff">${esc(n.title)}</b>${n.time_label?` <span style="color:#38bdf8;font-weight:700">· ${esc(n.time_label)}</span>`:''}${n.body?`<div style="color:var(--muted);font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(n.body)}</div>`:''}</div>
+        <button class="btn sm" onclick="dbNoteOp({op:'pin',id:${n.id},pinned:${!n.pinned}})" title="تثبيت">📌</button>
+        <button class="btn sm" onclick="dbNoteOp({op:'toggle',id:${n.id},enabled:${!n.enabled}})">${n.enabled?'✓':'✕'}</button>
+        <button class="btn sm" onclick="dbNoteOp({op:'delete',id:${n.id}})">🗑</button>
+      </div>`).join(''):'<div style="color:var(--muted);font-size:11.5px">لا توجد ملاحظات أو مواعيد — أضف واحدة لعرضها على شاشة التلفاز</div>';
+    }
+
     const fBox=$('#kioskFoldersList');
     if(fBox){
       const fl=d.folders||[];
@@ -1793,10 +1894,50 @@ window.kioskSaveConfig=async()=>{
     kiosk_shuffle:$('#kioskShuffleChk')&&$('#kioskShuffleChk').checked?'1':'0',
     kiosk_mute:$('#kioskMuteChk')&&$('#kioskMuteChk').checked?'1':'0',
     kiosk_autostart_dex:$('#kioskDexChk')&&$('#kioskDexChk').checked?'1':'0',
+    board_enabled:$('#boardEnabledChk')&&$('#boardEnabledChk').checked?'1':'0',
+    board_layout:($('#boardLayoutSel')&&$('#boardLayoutSel').value)||'side',
+    board_title:(($('#boardTitleInp')&&$('#boardTitleInp').value)||'لوحة الملاحظات والمواعيد').trim(),
   };
   await api('/api/studio/db/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  toast('💾 تم حفظ إعدادات الكشك في قاعدة البيانات',1600);
+  toast('💾 تم حفظ إعدادات الكشك واللوحة في قاعدة البيانات',1600);
   loadStudioDb(true);
+};
+window.dbAddNote=async()=>{
+  const title=(($('#noteTitleInp')&&$('#noteTitleInp').value)||'').trim();
+  const time_label=(($('#noteTimeInp')&&$('#noteTimeInp').value)||'').trim();
+  const kind=($('#noteKindSel')&&$('#noteKindSel').value)||'appointment';
+  const body=(($('#noteBodyInp')&&$('#noteBodyInp').value)||'').trim();
+  if(!title){toast('اكتب عنوان الملاحظة أو الموعد أولاً');return}
+  const r=await api('/api/studio/db/note',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'save',title,time_label,kind,body})}).catch(()=>null);
+  if(r&&r.ok){
+    if($('#noteTitleInp'))$('#noteTitleInp').value='';
+    if($('#noteTimeInp'))$('#noteTimeInp').value='';
+    if($('#noteBodyInp'))$('#noteBodyInp').value='';
+    toast('✅ تمت الإضافة وعُرضت على شاشة الكشك',1800);
+    loadStudioDb(true);
+  }else toast('تعذّر الحفظ في القاعدة');
+};
+window.dbNoteOp=async(body)=>{
+  await api('/api/studio/db/note',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).catch(()=>null);
+  loadStudioDb(true);
+};
+window.dbSysSaveConfig=async()=>{
+  const body={
+    phone_text_scale:($('#dbPhoneScale')&&$('#dbPhoneScale').value)||'1.0',
+    dex_text_scale:($('#dbDexScale')&&$('#dbDexScale').value)||'1.45',
+    app_control_mode:($('#dbCtrlModeSel')&&$('#dbCtrlModeSel').value)||'dex',
+    app_quality:($('#dbQualitySel')&&$('#dbQualitySel').value)||'medium',
+    app_input_mode:($('#dbInputSel')&&$('#dbInputSel').value)||'mouse',
+    app_dex_pad:$('#dbDexPadChk')&&$('#dbDexPadChk').checked?'1':'0',
+    app_keep_screen_on:$('#dbKeepOnChk')&&$('#dbKeepOnChk').checked?'1':'0',
+    app_auto_force_restart:$('#dbAutoHealChk')&&$('#dbAutoHealChk').checked?'1':'0',
+  };
+  const r=await api('/api/studio/db/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).catch(()=>null);
+  if(r&&r.ok){
+    toast('💾 تم ضبط الإعدادات والنصوص عبر قاعدة البيانات ✓',1800);
+    loadPingMeta();
+    loadStudioDb(true);
+  }else toast('تعذّر تطبيق الإعدادات');
 };
 window.dbFolderOp=async(body)=>{
   await api('/api/studio/db/folder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -1877,14 +2018,17 @@ window.renderAndroidApps=()=>{
   const appSel=$('#stAppSel');
   if(appSel&&androidApps.length){
     const prev=appSel.value;
-    appSel.innerHTML='<option value="">-- Installed Apps ('+androidApps.length+') --</option>'+androidApps.map(a=>`<option value="${esc(a.pkg)}">${esc(a.name)} (${esc(a.pkg)})</option>`).join('');
+    appSel.innerHTML='<option value="">-- Installed Apps ('+androidApps.length+') --</option>'+androidApps.map(a=>`<option value="${esc(a.pkg)}">${a.self?'★ ':''}${esc(a.name)} (${esc(a.pkg)})</option>`).join('');
     if(prev)appSel.value=prev;
   }
   const grid=$('#androidAppsGrid');if(!grid)return;
   const q=(($('#appFilterInp')&&$('#appFilterInp').value)||'').trim().toLowerCase();
   const list=androidApps.filter(a=>!q||(a.name||'').toLowerCase().includes(q)||(a.pkg||'').toLowerCase().includes(q));
   if(!list.length){grid.innerHTML='<div class="empty" style="padding:10px;grid-column:1/-1">لا توجد تطبيقات مطابقة</div>';return}
-  grid.innerHTML=list.slice(0,120).map(a=>`<button class="app-pill" onclick="launchAppDirect('${esc(a.name).replace(/'/g,"\\'")}','${esc(a.pkg).replace(/'/g,"\\'")}')"><b>🚀 ${esc(a.name)}</b><small>${esc(a.pkg)}</small></button>`).join('');
+  grid.innerHTML=list.slice(0,120).map(a=>{
+    const icoUrl=`/api/app-icon?pkg=${encodeURIComponent(a.pkg)}${authQuery()}`;
+    return `<button class="app-pill${a.self?' self':''}" onclick="launchAppDirect('${esc(a.name).replace(/'/g,"\\'")}','${esc(a.pkg).replace(/'/g,"\\'")}')"><img src="${icoUrl}" loading="lazy" alt="" onerror="this.style.display='none'"><span class="ap-txt"><b>${a.self?'⭐ ':''}${esc(a.name)}</b><small>${esc(a.pkg)}</small></span></button>`;
+  }).join('');
 };
 window.launchAppDirect=(name,pkg)=>{
   sendRemoteInput({action:'launch',target:pkg});
@@ -2014,12 +2158,17 @@ function renderFiles(){
   box.innerHTML=list.map(f=>{
     const allowDel=isHost||(settings.allow_client_delete!=='0'&&f.uploader_cid===cid);   // a phone deletes only what it sent
     const st=CAT_STYLE[f.category]||CAT_STYLE.other;
-    const thumbHtml=f.is_image?`<img src="${fileUrl(f.name)}" loading="lazy" alt="${esc(f.name)}">`:`<div class="ftype-box"><div class="ftype-ico">${st.ico}</div><span class="ftype-ext" style="background:${st.col}">${esc(f.ext)}</span></div>`;
+    const useThumb=f.is_image||f.category==='video'||f.has_thumb;
+    const thumbUrl=`/api/thumb?name=${encodeURIComponent(f.name)}${authQuery()}`;
+    const playTag=f.category==='video'?'<span class="fplay-badge">▶ فيديو</span>':'';
+    const fallbackBox=`<div class="ftype-box" style="${useThumb?'display:none':''}"><div class="ftype-ico">${st.ico}</div><span class="ftype-ext" style="background:${st.col}">${esc(f.ext)}</span></div>`;
+    const thumbHtml=(useThumb?`<img src="${thumbUrl}" loading="lazy" alt="${esc(f.name)}" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex'">`:'')+fallbackBox+playTag;
     const privTag=f.recipient_cid!=='all'?`<span class="tag priv">← ${esc(f.recipient_name)}</span>`:'';
+    const dtTag=f.mtime_str?`<span>·</span><span style="direction:ltr">${esc(f.mtime_str)}</span>`:'';
     const delBtn=allowDel?`<button class="ib danger" onclick="delFile('${encodeURIComponent(f.name)}')">🗑</button>`:'';
     return `<div class="fcard"><div class="fthumb" onclick="openPreview('${encodeURIComponent(f.name)}')">${thumbHtml}</div>
       <div class="fbody"><div class="fname" title="${esc(f.name)}">${esc(f.name)}</div>
-        <div class="fmeta"><span>${st.lbl}</span>·<span style="direction:ltr">${fmt(f.size)}</span></div>
+        <div class="fmeta"><span>${st.lbl}</span>·<span style="direction:ltr">${fmt(f.size)}</span>${dtTag}</div>
         <div class="fsender"><span class="av sm" style="background:${esc(f.uploader_color)}">${esc(f.uploader_icon)}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(f.uploader_name)}</span>${privTag}</div>
         <div class="factions"><button class="btn sm" style="flex:1" onclick="openPreview('${encodeURIComponent(f.name)}')">👁</button><a class="btn sm primary" href="${fileUrl(f.name,true)}" download="${esc(f.name)}">⬇</a>${delBtn}</div>
       </div></div>`;
@@ -2029,7 +2178,7 @@ window.openPreview=async encName=>{
   const name=decodeURIComponent(encName),f=allFiles.find(x=>x.name===name);if(!f)return;
   const u=fileUrl(f.name);$('#pvTitle').textContent=f.name;$('#pvDl').href=fileUrl(f.name,true);$('#pvDl').setAttribute('download',f.name);
   const body=$('#pvBody'),st=CAT_STYLE[f.category]||CAT_STYLE.other;
-  const infoBar=`<div class="kv"><span>${st.ico} ${st.lbl} (${esc(f.ext)}) • <b style="direction:ltr">${fmt(f.size)}</b></span><span>${esc(f.uploader_name)}</span></div>`;
+  const infoBar=`<div class="kv"><span>${st.ico} ${st.lbl} (${esc(f.ext)}) • <b style="direction:ltr">${fmt(f.size)}</b>${f.mtime_str?` • <span style="direction:ltr">${esc(f.mtime_str)}</span>`:''}</span><span>${esc(f.uploader_name)}</span></div>`;
   if(f.is_image)body.innerHTML=infoBar+`<img class="preview-img" src="${u}">`;
   else if(f.category==='video')body.innerHTML=infoBar+`<video controls style="width:100%;max-height:60vh;border-radius:9px;background:#000" src="${u}"></video>`;
   else if(f.category==='audio')body.innerHTML=infoBar+`<audio controls style="width:100%" src="${u}"></audio>`;
@@ -2069,8 +2218,12 @@ function renderMessages(){
     let fileHtml='';
     if(m.file){
       const st=CAT_STYLE[m.file.category]||CAT_STYLE.other;
-      const thumb=m.file.is_image?`<img src="${fileUrl(m.file.name)}" loading="lazy">`:`<div style="width:38px;height:38px;border-radius:7px;background:${st.col};color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:10px;flex:none">${esc(m.file.ext)}</div>`;
-      fileHtml=`<div class="mfile" onclick="openPreview('${encodeURIComponent(m.file.name)}')">${thumb}<div style="min-width:0;flex:1"><div style="font-weight:700;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.file.name)}</div><div style="font-size:10.5px;opacity:.8;direction:ltr;text-align:right">${fmt(m.file.size)}</div></div></div>`;
+      const useT=m.file.is_image||m.file.category==='video'||m.file.has_thumb;
+      const tUrl=`/api/thumb?name=${encodeURIComponent(m.file.name)}${authQuery()}`;
+      const badgeBox=`<div style="${useT?'display:none;':'display:flex;'}width:38px;height:38px;border-radius:7px;background:${st.col};color:#fff;align-items:center;justify-content:center;font-weight:800;font-size:10px;flex:none">${m.file.category==='video'?'▶':esc(m.file.ext)}</div>`;
+      const thumb=(useT?`<img src="${tUrl}" loading="lazy" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex'">`:'')+badgeBox;
+      const metaDt=m.file.mtime_str?(' · '+esc(m.file.mtime_str)):'';
+      fileHtml=`<div class="mfile" onclick="openPreview('${encodeURIComponent(m.file.name)}')">${thumb}<div style="min-width:0;flex:1"><div style="font-weight:700;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${m.file.category==='video'?'▶ ':''}${esc(m.file.name)}</div><div style="font-size:10.5px;opacity:.8;direction:ltr;text-align:right">${fmt(m.file.size)}${metaDt}</div></div></div>`;
     }
     return `<div class="mrow ${mine?'mine':'other'}"><div class="av" style="background:${esc(m.sender_color)}">${esc(m.sender_icon)}</div>
       <div class="mbubble ${priv?'priv':''}"><div class="mhead"><b>${mine?'أنت':esc(m.sender_name)}</b>${recBadge}<span>· ${tStr}</span>

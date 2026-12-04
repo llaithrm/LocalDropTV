@@ -1,11 +1,19 @@
 package com.localdrop.tv
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.media.MediaMetadataRetriever
 import android.os.Environment
 import android.webkit.MimeTypeMap
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.random.Random
 
 /** Devices, chat and file list kept in memory (a restart clears chat; files stay on disk). */
@@ -228,11 +236,95 @@ object Store {
         return a
     }
 
+    private val dateTimeFmt = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US)
+
+    private fun formatMtime(ms: Long): String = synchronized(dateTimeFmt) {
+        if (ms <= 0L) "" else dateTimeFmt.format(Date(ms))
+    }
+
+    /** Generates & caches a small JPEG thumbnail (max 180px) for image or video files. */
+    fun thumbnailBytes(ctx: Context, f: File): ByteArray? {
+        if (!f.isFile) return null
+        val (cat, _) = classify(f.name)
+        if (cat != "image" && cat != "video") return null
+        val cacheDir = File(ctx.cacheDir, "thumbs").apply { mkdirs() }
+        val key = Util.md5("${f.absolutePath}|${f.length()}|${f.lastModified()}").take(24)
+        val cached = File(cacheDir, "$key.jpg")
+        if (cached.isFile && cached.length() > 0L) {
+            return try { cached.readBytes() } catch (_: Exception) { null }
+        }
+        val bmp: Bitmap? = try {
+            if (cat == "image") {
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(f.absolutePath, o)
+                var sample = 1
+                while (o.outWidth / sample > 220 || o.outHeight / sample > 220) sample *= 2
+                BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+            } else {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(f.absolutePath)
+                    mmr.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: mmr.getFrameAtTime(-1L)
+                } finally {
+                    try { mmr.release() } catch (_: Exception) {}
+                }
+            }
+        } catch (_: Exception) {
+            null
+        } ?: return null
+
+        return try {
+            val maxDim = maxOf(bmp.width, bmp.height).coerceAtLeast(1)
+            val scaled = if (maxDim > 200) {
+                val r = 200f / maxDim
+                Bitmap.createScaledBitmap(bmp, (bmp.width * r).toInt().coerceAtLeast(1), (bmp.height * r).toInt().coerceAtLeast(1), true)
+            } else bmp
+            val bos = ByteArrayOutputStream(8192)
+            scaled.compress(Bitmap.CompressFormat.JPEG, 74, bos)
+            if (scaled !== bmp) scaled.recycle()
+            bmp.recycle()
+            val bytes = bos.toByteArray()
+            try { cached.writeBytes(bytes) } catch (_: Exception) {}
+            bytes
+        } catch (_: Exception) {
+            try { bmp.recycle() } catch (_: Exception) {}
+            null
+        }
+    }
+
+    /** Renders & caches a launcher icon PNG for an installed package so Browser Shortcuts show real app icons. */
+    fun appIconBytes(ctx: Context, pkg: String): ByteArray? {
+        if (pkg.isBlank() || pkg.contains('/') || pkg.contains('\\')) return null
+        val cacheDir = File(ctx.cacheDir, "appicons").apply { mkdirs() }
+        val safeName = Util.md5(pkg).take(20)
+        val cached = File(cacheDir, "$safeName.png")
+        if (cached.isFile && cached.length() > 0L) {
+            return try { cached.readBytes() } catch (_: Exception) { null }
+        }
+        return try {
+            val d = ctx.packageManager.getApplicationIcon(pkg)
+            val sz = 72
+            val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            d.setBounds(0, 0, sz, sz)
+            d.draw(c)
+            val bos = ByteArrayOutputStream(4096)
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, bos)
+            bmp.recycle()
+            val out = bos.toByteArray()
+            try { cached.writeBytes(out) } catch (_: Exception) {}
+            out
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun msgJson(m: Msg): JSONObject {
         val s = devices[m.sender]
         val r = if (m.recipient == "all") null else devices[m.recipient]
         val o = JSONObject()
-            .put("id", m.id).put("ts", m.ts).put("sender_cid", m.sender)
+            .put("id", m.id).put("ts", m.ts).put("ts_str", formatMtime(m.ts)).put("sender_cid", m.sender)
             .put("sender_name", s?.name ?: AR_DEVICE).put("sender_color", s?.color ?: "#0ea5e9")
             .put("sender_icon", s?.icon ?: ICON_PHONE).put("recipient_cid", m.recipient)
             .put("recipient_name", r?.name ?: AR_ALL).put("text", m.text)
@@ -243,8 +335,10 @@ object Store {
         val f = if (m.file.isEmpty()) null else File(folder, m.file)
         if (f != null && f.isFile) {
             val (cat, ext) = classify(f.name)
+            val lm = f.lastModified()
             o.put("file", JSONObject().put("name", f.name).put("size", f.length()).put("category", cat)
-                .put("is_image", cat == "image").put("ext", ext))
+                .put("is_image", cat == "image").put("has_thumb", cat == "image" || cat == "video")
+                .put("mtime_ms", lm).put("mtime_str", formatMtime(lm)).put("ext", ext))
         } else {
             o.put("file", JSONObject.NULL)
         }
@@ -354,10 +448,13 @@ object Store {
             val (cat, ext) = classify(f.name)
             val ud = devices[up]
             val rd = if (rec == "all") null else devices[rec]
+            val lm = f.lastModified()
             a.put(JSONObject()
                 .put("id", idx + 1).put("name", f.name).put("size", f.length()).put("mime", mime(f.name))
-                .put("category", cat).put("ext", ext).put("mtime", f.lastModified() / 1000)
+                .put("category", cat).put("ext", ext).put("mtime", lm / 1000)
+                .put("mtime_ms", lm).put("mtime_str", formatMtime(lm))
                 .put("downloads", downloads[f.name] ?: 0).put("is_image", cat == "image")
+                .put("has_thumb", cat == "image" || cat == "video")
                 .put("can_text_preview", canTextPreview(f))
                 .put("uploader_cid", up).put("uploader_name", ud?.name ?: AR_LOCAL_FILE)
                 .put("uploader_color", ud?.color ?: "#64748b").put("uploader_icon", ud?.icon ?: ICON_FOLDER)
