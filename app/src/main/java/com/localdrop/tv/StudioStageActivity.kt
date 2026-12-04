@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
@@ -17,6 +18,7 @@ import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -29,33 +31,40 @@ import java.net.URL
 import kotlin.concurrent.thread
 
 /**
- * TV Studio Stage Activity launched on DisplayController.state.displayId (Display 1 DeX or Display 0 Phone).
- * Handles:
- *  - open_gallery: full-screen photo / slideshow from Inbox or URL
- *  - play_video: full-screen VideoView player from Inbox or URL
- *  - media_control: play / pause / next / prev / stop
- *  - in-stage lower-third banner fallback when SYSTEM_ALERT_WINDOW is disabled
+ * TV Studio Stage Activity launched on DisplayController.state.displayId (DeX Display 1 or Phone Display 0).
+ * Supports:
+ *  - Database-driven Kiosk Mode (loops configured Photo + Video folders with slide timer, shuffle, mute)
+ *  - Single photo / gallery launch (open_gallery)
+ *  - Single video launch (play_video)
+ *  - Media commands (play / pause / playpause / next / prev / stop)
+ *  - Live SQLite StudioDb sync (slide duration, lower-third banner, play specific item ID)
  */
 class StudioStageActivity : Activity() {
     companion object {
-        const val EXTRA_MODE = "mode" // "gallery" | "video"
+        const val EXTRA_MODE = "mode"     // "kiosk" | "gallery" | "video"
         const val EXTRA_SOURCE = "source"
+        const val EXTRA_ITEM_ID = "item_id"
         private var activeRef: WeakReference<StudioStageActivity>? = null
 
+        fun launchKiosk(ctx: Context, startItemId: Long = -1L) {
+            launch(ctx, "kiosk", "", startItemId)
+        }
+
         fun launchGallery(ctx: Context, source: String) {
-            launch(ctx, "gallery", source)
+            launch(ctx, "gallery", source, -1L)
         }
 
         fun launchVideo(ctx: Context, source: String) {
-            launch(ctx, "video", source)
+            launch(ctx, "video", source, -1L)
         }
 
-        private fun launch(ctx: Context, mode: String, source: String) {
+        private fun launch(ctx: Context, mode: String, source: String, itemId: Long) {
             val did = DisplayController.state.displayId
             val i = Intent(ctx, StudioStageActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra(EXTRA_MODE, mode)
                 .putExtra(EXTRA_SOURCE, source)
+                .putExtra(EXTRA_ITEM_ID, itemId)
             try {
                 if (did != Display.DEFAULT_DISPLAY && Build.VERSION.SDK_INT >= 26) {
                     val opts = ActivityOptions.makeBasic().setLaunchDisplayId(did).toBundle()
@@ -74,6 +83,12 @@ class StudioStageActivity : Activity() {
             return true
         }
 
+        fun jumpToItem(itemId: Long): Boolean {
+            val act = activeRef?.get() ?: return false
+            act.runOnUiThread { act.selectById(itemId) }
+            return true
+        }
+
         fun updateLowerThird(title: String, sub: String, show: Boolean): Boolean {
             val act = activeRef?.get() ?: return false
             act.runOnUiThread { act.setBanner(title, sub, show) }
@@ -85,40 +100,85 @@ class StudioStageActivity : Activity() {
     private lateinit var imageView: ImageView
     private lateinit var videoView: VideoView
     private lateinit var statusTv: TextView
+    private lateinit var closeBtn: Button
     private lateinit var lowerBox: LinearLayout
     private lateinit var lowerTitle: TextView
     private lateinit var lowerSub: TextView
 
-    private var stageMode = "gallery"
-    private var playlist = ArrayList<String>()
+    private var stageMode = "kiosk"
+    private var queue = ArrayList<StudioDb.MediaItem>()
     private var idx = 0
     private var paused = false
+    private var lastDbSeq = -1
+    private var currentBitmap: Bitmap? = null
+
+    private val slideAdvance = Runnable {
+        if (!isFinishing && !paused && queue.isNotEmpty()) {
+            advanceNext()
+        }
+    }
+
+    private val dbWatcher = object : Runnable {
+        override fun run() {
+            if (isFinishing) return
+            val curSeq = StudioDb.seq
+            if (curSeq != lastDbSeq) {
+                lastDbSeq = curSeq
+                if (StudioDb.getConfig("lower_third_visible", "0") == "1" && !StudioOverlay.canOverlay(this@StudioStageActivity)) {
+                    setBanner(StudioDb.getConfig("lower_third_title", ""), StudioDb.getConfig("lower_third_subtitle", ""), true)
+                } else if (StudioDb.getConfig("lower_third_visible", "0") == "0") {
+                    setBanner("", "", false)
+                }
+                if (stageMode == "kiosk") {
+                    val ks = StudioDb.getConfig("kiosk_state", "playing")
+                    if (ks == "stopped") {
+                        finish()
+                        return
+                    }
+                    paused = (ks == "paused")
+                }
+            }
+            main.postDelayed(this, 1200)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Cfg.init(this)
         Store.init(this)
+        StudioDb.init(this)
         activeRef = WeakReference(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-        }
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
         imageView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             visibility = View.GONE
         }
-        videoView = VideoView(this).apply {
-            visibility = View.GONE
-        }
+        videoView = VideoView(this).apply { visibility = View.GONE }
+
         statusTv = TextView(this).apply {
-            setTextColor(Color.argb(190, 226, 232, 240))
-            textSize = 13f
-            setBackgroundColor(Color.argb(120, 0, 0, 0))
+            setTextColor(Color.argb(215, 226, 232, 240))
+            textSize = 12.5f
+            setBackgroundColor(Color.argb(145, 7, 15, 28))
             val p = Ui.dp(this@StudioStageActivity, 10)
             setPadding(p, p / 2, p, p / 2)
         }
+        closeBtn = Button(this).apply {
+            text = "✕"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            background = GradientDrawable().apply {
+                setColor(Color.argb(150, 30, 41, 59))
+                cornerRadius = Ui.dp(this@StudioStageActivity, 18).toFloat()
+            }
+            setOnClickListener {
+                StudioDb.setConfig("kiosk_state", "stopped")
+                finish()
+            }
+        }
+
         lowerBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -146,14 +206,23 @@ class StudioStageActivity : Activity() {
 
         root.addView(imageView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         root.addView(videoView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
-        root.addView(statusTv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
+        root.addView(statusTv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
+            leftMargin = Ui.dp(this@StudioStageActivity, 12)
+            topMargin = Ui.dp(this@StudioStageActivity, 12)
+        })
+        root.addView(closeBtn, FrameLayout.LayoutParams(Ui.dp(this, 38), Ui.dp(this, 38), Gravity.TOP or Gravity.END).apply {
+            rightMargin = Ui.dp(this@StudioStageActivity, 12)
+            topMargin = Ui.dp(this@StudioStageActivity, 12)
+        })
         root.addView(lowerBox, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
             leftMargin = Ui.dp(this@StudioStageActivity, 28)
             bottomMargin = Ui.dp(this@StudioStageActivity, 32)
         })
+
         setContentView(root)
         immersive()
         handleIntent(intent)
+        main.postDelayed(dbWatcher, 1200)
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -162,8 +231,13 @@ class StudioStageActivity : Activity() {
     }
 
     override fun onDestroy() {
+        main.removeCallbacks(slideAdvance)
+        main.removeCallbacks(dbWatcher)
         if (activeRef?.get() === this) activeRef = null
         try { videoView.stopPlayback() } catch (_: Exception) {}
+        currentBitmap?.recycle()
+        currentBitmap = null
+        if (stageMode == "kiosk") StudioDb.setConfig("kiosk_state", "stopped")
         super.onDestroy()
     }
 
@@ -175,30 +249,71 @@ class StudioStageActivity : Activity() {
     }
 
     private fun handleIntent(i: Intent) {
-        stageMode = i.getStringExtra(EXTRA_MODE) ?: "gallery"
+        main.removeCallbacks(slideAdvance)
+        stageMode = i.getStringExtra(EXTRA_MODE) ?: "kiosk"
         val src = i.getStringExtra(EXTRA_SOURCE)?.trim() ?: ""
-        buildPlaylist(stageMode, src)
+        val targetItemId = i.getLongExtra(EXTRA_ITEM_ID, -1L)
+        paused = false
+        lastDbSeq = StudioDb.seq
+
+        buildQueue(stageMode, src)
+        if (targetItemId > 0) {
+            val found = queue.indexOfFirst { it.id == targetItemId }
+            if (found >= 0) idx = found
+        }
+        if (stageMode == "kiosk") StudioDb.setConfig("kiosk_state", "playing")
         showCurrent()
         if (StudioOverlay.lowerThirdVisible && !StudioOverlay.canOverlay(this)) {
             setBanner(StudioOverlay.currentTitle, StudioOverlay.currentSubtitle, true)
         }
     }
 
-    private fun buildPlaylist(mode: String, first: String) {
-        playlist.clear()
-        val exts = if (mode == "video") setOf("mp4", "mkv", "webm", "mov", "avi", "m4v", "3gp")
-        else setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
-
-        if (first.isNotEmpty()) playlist.add(first)
-        try {
-            val files = Store.folder.listFiles()?.filter { it.isFile && it.extension.lowercase() in exts }
-                ?.sortedByDescending { it.lastModified() } ?: emptyList()
-            for (f in files) {
-                if (playlist.none { it == f.name || it == f.absolutePath }) playlist.add(f.absolutePath)
+    private fun buildQueue(mode: String, first: String) {
+        queue.clear()
+        if (mode == "kiosk") {
+            queue.addAll(StudioDb.kioskQueue())
+        } else {
+            val kind = if (mode == "video") "video" else "photo"
+            if (first.isNotEmpty()) {
+                queue.add(StudioDb.MediaItem(-100L, kind, first, first.substringAfterLast('/'), 0L, 0, true, 0L))
             }
-        } catch (_: Exception) {
+            val dbItems = StudioDb.listPlaylist(kind, onlyEnabled = true)
+            for (it in dbItems) {
+                if (queue.none { q -> q.uri == it.uri || q.title == it.uri }) queue.add(it)
+            }
+            // Fallback scan Inbox if nothing added from DB yet
+            val exts = if (kind == "video") setOf("mp4", "mkv", "webm", "mov", "avi", "m4v", "3gp")
+            else setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
+            try {
+                val files = Store.folder.listFiles()?.filter { it.isFile && it.extension.lowercase() in exts }
+                    ?.sortedByDescending { it.lastModified() } ?: emptyList()
+                var fid = -200L
+                for (f in files) {
+                    if (queue.none { q -> q.uri == f.absolutePath || q.title == f.name }) {
+                        queue.add(StudioDb.MediaItem(fid--, kind, f.absolutePath, f.name, 0L, queue.size, true, f.lastModified()))
+                    }
+                }
+            } catch (_: Exception) {
+            }
         }
         idx = 0
+    }
+
+    private fun selectById(itemId: Long) {
+        if (queue.isEmpty()) buildQueue("kiosk", "")
+        val pos = queue.indexOfFirst { it.id == itemId }
+        if (pos >= 0) {
+            idx = pos
+            paused = false
+            showCurrent()
+        } else {
+            StudioDb.listPlaylist().firstOrNull { it.id == itemId }?.let { item ->
+                queue.add(0, item)
+                idx = 0
+                paused = false
+                showCurrent()
+            }
+        }
     }
 
     private fun resolveUriOrFile(spec: String): Pair<File?, Uri?> {
@@ -212,51 +327,82 @@ class StudioStageActivity : Activity() {
         return null to null
     }
 
+    private fun decodeSampledBitmap(file: File?, uri: Uri?): Bitmap? {
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            if (file != null) {
+                BitmapFactory.decodeFile(file.absolutePath, opts)
+            } else if (uri != null && uri.scheme == "content") {
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            }
+            var sample = 1
+            while (opts.outWidth / sample > 1920 || opts.outHeight / sample > 1920) sample *= 2
+            val realOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            if (file != null) BitmapFactory.decodeFile(file.absolutePath, realOpts)
+            else if (uri != null && uri.scheme == "content") contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, realOpts) }
+            else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun showCurrent() {
-        if (playlist.isEmpty()) {
+        main.removeCallbacks(slideAdvance)
+        if (queue.isEmpty()) {
             imageView.visibility = View.GONE
             videoView.visibility = View.GONE
-            statusTv.text = "No ${if (stageMode == "video") "videos" else "photos"} available in LocalDrop folder"
+            statusTv.visibility = View.VISIBLE
+            statusTv.text = "لا توجد ملفات في قائمة التشغيل — أضف مجلد صور أو فيديو من الإعدادات أو المتصفح"
             return
         }
-        idx = ((idx % playlist.size) + playlist.size) % playlist.size
-        val item = playlist[idx]
-        val (file, uri) = resolveUriOrFile(item)
-        statusTv.text = "${idx + 1}/${playlist.size}  ·  ${file?.name ?: item}"
-        main.postDelayed({ statusTv.visibility = View.GONE }, 3500)
-        statusTv.visibility = View.VISIBLE
+        idx = ((idx % queue.size) + queue.size) % queue.size
+        val item = queue[idx]
+        StudioDb.setConfig("kiosk_now_playing_id", item.id.toString())
+        StudioDb.setConfig("kiosk_now_playing_title", item.title)
 
-        if (stageMode == "video") {
+        val (file, uri) = resolveUriOrFile(item.uri)
+        statusTv.visibility = View.VISIBLE
+        statusTv.text = "${idx + 1}/${queue.size} · ${item.title}"
+        main.postDelayed({ if (!isFinishing) statusTv.visibility = View.GONE }, 3000)
+
+        if (item.kind == "video") {
             imageView.visibility = View.GONE
             videoView.visibility = View.VISIBLE
             if (uri == null) {
-                statusTv.text = "Video not found: $item"
+                statusTv.visibility = View.VISIBLE
+                statusTv.text = "ملف الفيديو غير موجود: ${item.title}"
+                if (stageMode == "kiosk") main.postDelayed(slideAdvance, 2000L)
                 return
             }
             try {
                 videoView.setVideoURI(uri)
                 videoView.setOnPreparedListener { mp ->
-                    mp.isLooping = false
+                    val mute = StudioDb.kioskMute()
+                    mp.setVolume(if (mute) 0f else 1f, if (mute) 0f else 1f)
+                    mp.isLooping = (queue.size == 1 && StudioDb.kioskLoop())
                     if (!paused) videoView.start()
+                }
+                videoView.setOnCompletionListener {
+                    if (stageMode == "kiosk" && (StudioDb.kioskLoop() || idx + 1 < queue.size)) {
+                        advanceNext()
+                    }
                 }
                 videoView.setOnErrorListener { _, what, extra ->
                     statusTv.visibility = View.VISIBLE
-                    statusTv.text = "Video error ($what/$extra)"
+                    statusTv.text = "خطأ فيديو ($what/$extra): ${item.title}"
+                    if (stageMode == "kiosk") main.postDelayed(slideAdvance, 2500L)
                     true
                 }
             } catch (e: Exception) {
                 statusTv.visibility = View.VISIBLE
                 statusTv.text = "Video error: ${e.message}"
+                if (stageMode == "kiosk") main.postDelayed(slideAdvance, 2500L)
             }
         } else {
             try { videoView.stopPlayback() } catch (_: Exception) {}
             videoView.visibility = View.GONE
             imageView.visibility = View.VISIBLE
-            if (file != null) {
-                val bmp = BitmapFactory.decodeFile(file.absolutePath)
-                if (bmp != null) imageView.setImageBitmap(bmp)
-                else statusTv.text = "Cannot decode image: ${file.name}"
-            } else if (uri != null && (uri.scheme == "http" || uri.scheme == "https")) {
+            if (uri != null && (uri.scheme == "http" || uri.scheme == "https")) {
                 thread(isDaemon = true) {
                     try {
                         val c = URL(uri.toString()).openConnection() as HttpURLConnection
@@ -264,52 +410,80 @@ class StudioStageActivity : Activity() {
                         c.readTimeout = 8000
                         val bmp = BitmapFactory.decodeStream(c.inputStream)
                         c.disconnect()
-                        runOnUiThread {
-                            if (bmp != null) imageView.setImageBitmap(bmp)
-                            else statusTv.text = "Failed to load URL image"
-                        }
+                        runOnUiThread { applyPhotoBitmap(bmp, item.title) }
                     } catch (e: Exception) {
-                        runOnUiThread { statusTv.text = "Image URL error: ${e.message}" }
+                        runOnUiThread {
+                            statusTv.visibility = View.VISIBLE
+                            statusTv.text = "Image URL error: ${e.message}"
+                        }
                     }
                 }
             } else {
-                statusTv.text = "Photo not found: $item"
+                val bmp = decodeSampledBitmap(file, uri)
+                applyPhotoBitmap(bmp, item.title)
+            }
+            if ((stageMode == "kiosk" || StudioDb.getConfig("kiosk_enabled") == "1") && queue.size > 1 && !paused) {
+                main.postDelayed(slideAdvance, StudioDb.slideSeconds() * 1000L)
             }
         }
     }
 
+    private fun applyPhotoBitmap(bmp: Bitmap?, title: String) {
+        if (bmp != null) {
+            imageView.setImageBitmap(bmp)
+            currentBitmap?.takeIf { it !== bmp }?.recycle()
+            currentBitmap = bmp
+        } else {
+            statusTv.visibility = View.VISIBLE
+            statusTv.text = "تعذّر فتح الصورة: $title"
+        }
+    }
+
+    private fun advanceNext() {
+        if (idx + 1 >= queue.size) {
+            if (!StudioDb.kioskLoop()) {
+                finish()
+                return
+            }
+            if (stageMode == "kiosk") buildQueue("kiosk", "")
+            else idx = 0
+        } else {
+            idx++
+        }
+        paused = false
+        showCurrent()
+    }
+
     private fun applyMedia(cmd: String) {
         when (cmd) {
-            "play" -> {
+            "play", "resume" -> {
                 paused = false
-                if (stageMode == "video") try { videoView.start() } catch (_: Exception) {}
+                if (stageMode == "kiosk") StudioDb.setConfig("kiosk_state", "playing")
+                if (queue.getOrNull(idx)?.kind == "video") try { videoView.start() } catch (_: Exception) {}
+                else if (queue.size > 1) {
+                    main.removeCallbacks(slideAdvance)
+                    main.postDelayed(slideAdvance, StudioDb.slideSeconds() * 1000L)
+                }
             }
             "pause" -> {
                 paused = true
-                if (stageMode == "video" && videoView.isPlaying) try { videoView.pause() } catch (_: Exception) {}
+                main.removeCallbacks(slideAdvance)
+                if (stageMode == "kiosk") StudioDb.setConfig("kiosk_state", "paused")
+                if (queue.getOrNull(idx)?.kind == "video" && videoView.isPlaying) try { videoView.pause() } catch (_: Exception) {}
             }
             "playpause", "play_pause", "mediaplaypause" -> {
-                if (stageMode == "video") {
-                    if (videoView.isPlaying) {
-                        paused = true
-                        videoView.pause()
-                    } else {
-                        paused = false
-                        videoView.start()
-                    }
-                }
+                applyMedia(if (paused || (queue.getOrNull(idx)?.kind == "video" && !videoView.isPlaying)) "play" else "pause")
             }
-            "next" -> {
-                idx++
-                paused = false
-                showCurrent()
-            }
+            "next" -> advanceNext()
             "prev", "previous" -> {
                 idx--
                 paused = false
                 showCurrent()
             }
-            "stop" -> finish()
+            "stop" -> {
+                StudioDb.setConfig("kiosk_state", "stopped")
+                finish()
+            }
         }
     }
 

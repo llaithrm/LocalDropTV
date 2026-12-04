@@ -93,6 +93,9 @@ class ServerService : Service() {
             QrOverlayManager.refreshIfShowing()
             broadcastStatus()
             refreshNotification()
+            if (st.mode == "dex" && StudioDb.kioskAutostartDex()) {
+                StudioStageActivity.launchKiosk(this)
+            }
         } else if (Screen.running && Screen.captureDisplayId != st.displayId) {
             Screen.onDisplayChanged(st)
             broadcastStatus()
@@ -109,6 +112,7 @@ class ServerService : Service() {
         Cfg.init(this)
         Store.init(this)
         Db.init(this)
+        StudioDb.init(this)
         DisplayController.init(this)
         RootBridge.init(this)
         Screen.init(this)
@@ -350,6 +354,7 @@ class ServerService : Service() {
         http?.stop()
         http = null
         Screen.stop()
+        QrOverlayManager.hideDexOverlay()
         mdns?.shutdown()
         mdns = null
         try { nsdListener?.let { nsd?.unregisterService(it) } } catch (_: Exception) {}

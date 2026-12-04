@@ -113,6 +113,8 @@ class Api(private val ctx: Context) {
                     .put("touch_multi_display", RootBridge.supportsDisplayId || android.os.Build.VERSION.SDK_INT >= 30)
                     .put("dex_pad", Cfg.dexPadMode).put("dex_active", st.mode == "dex")
                     .put("error", Cfg.lastError)
+                    .put("kiosk_state", StudioDb.getConfig("kiosk_state", "stopped"))
+                    .put("db_seq", StudioDb.seq)
                     .put("vol", vol[0]).put("vol_max", vol[1]).put("muted", vol[2] != 0)
                     .put("cid", Cfg.cid), cors = true)
             }
@@ -148,6 +150,8 @@ class Api(private val ctx: Context) {
                 .put("dex_pad", Cfg.dexPadMode)
                 .put("display_id", DisplayController.state.displayId)
                 .put("mode", DisplayController.state.mode))
+            p == "/api/studio/db" -> Http.json(r, StudioDb.snapshotJson())
+            p == "/api/studio/browse-dirs" -> Http.json(r, StudioDb.browseDirectories(r.q("path")))
             p == "/api/preview" -> preview(r)
             p == "/api/clipboard" -> Http.json(r, JSONObject().put("os_text", getClipboard()).put("history", Store.clipsJson()))
             p == "/api/remote/ws" -> remoteWs(r)
@@ -328,6 +332,42 @@ class Api(private val ctx: Context) {
                 val res = CommandRouter.onCommand(ctx, "open_app", d)
                 Http.json(r, res.payload.put("error", res.payload.optString("err", "")))
             }
+            "/api/studio/db/queue" -> {
+                if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
+                val d = r.json()
+                val act = d.optString("action", "").trim()
+                if (act.isEmpty()) return Http.err(r, 400, "missing_action")
+                val rowId = StudioDb.enqueueCommand(act, d)
+                Http.json(r, JSONObject().put("ok", true).put("id", rowId).put("seq", StudioDb.seq))
+            }
+            "/api/studio/db/config" -> {
+                if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
+                val d = r.json()
+                StudioDb.setConfigBulk(d)
+                Http.json(r, JSONObject().put("ok", true).put("seq", StudioDb.seq).put("config", StudioDb.configJson()))
+            }
+            "/api/studio/db/folder" -> {
+                if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
+                val d = r.json()
+                when (d.optString("op", "add")) {
+                    "remove" -> StudioDb.removeFolder(d.optLong("id", -1L))
+                    "toggle" -> StudioDb.toggleFolder(d.optLong("id", -1L), d.optBoolean("enabled", true))
+                    "rescan" -> StudioDb.rescanAllFolders()
+                    else -> StudioDb.addFolder(d.optString("kind", "photo"), d.optString("path", ""), d.optString("label", ""))
+                }
+                Http.json(r, JSONObject().put("ok", true).put("snapshot", StudioDb.snapshotJson()))
+            }
+            "/api/studio/db/item" -> {
+                if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
+                val d = r.json()
+                when (d.optString("op", "add")) {
+                    "toggle" -> StudioDb.setItemEnabled(d.optLong("id", -1L), d.optBoolean("enabled", true))
+                    "delete" -> StudioDb.deletePlaylistItem(d.optLong("id", -1L))
+                    "clear" -> StudioDb.clearPlaylist()
+                    else -> StudioDb.addPlaylistItem(d.optString("kind", "photo"), d.optString("uri", ""), d.optString("title", ""))
+                }
+                Http.json(r, JSONObject().put("ok", true).put("snapshot", StudioDb.snapshotJson()))
+            }
             "/api/devices/rename" -> {
                 val d = r.json()
                 val target = d.optString("cid", "").take(48)
@@ -494,7 +534,13 @@ class Api(private val ctx: Context) {
                                     val err = res.payload.optString("err", "")
                                     val ack = if (res.ok) "L1" else "L0 $err"
                                     synchronized(wl) { Ws.send(r.out, ack.toByteArray(), 1) }
-                                } else if (act in setOf("open_app", "open_gallery", "play_video", "show_overlay", "hide_overlay", "media_control", "get_status", "set_quality", "set_control_mode", "show_qr", "restart_server")) {
+                                } else if (act in setOf(
+                                        "open_app", "open_gallery", "play_video", "show_overlay", "hide_overlay",
+                                        "media_control", "get_status", "set_quality", "set_control_mode", "switch_display",
+                                        "show_qr", "restart_server", "kiosk_start", "kiosk_stop", "kiosk_pause",
+                                        "kiosk_resume", "kiosk_next", "kiosk_prev", "kiosk_play_item",
+                                        "set_kiosk_config", "rescan_folders"
+                                    )) {
                                     synchronized(wl) { Ws.send(r.out, res.payload.put("type", "ack").toString().toByteArray(Charsets.UTF_8), 1) }
                                 }
                             } catch (_: Exception) {

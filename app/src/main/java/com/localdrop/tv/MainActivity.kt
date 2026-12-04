@@ -64,6 +64,8 @@ class MainActivity : Activity() {
         private const val REQ_QR = 14
         private const val REQ_SAVE_AS = 15
         private const val REQ_CHAT_FILE = 16
+        private const val REQ_PHOTO_DIR = 17
+        private const val REQ_VIDEO_DIR = 18
         private var activeRef: java.lang.ref.WeakReference<MainActivity>? = null
 
         fun activeInstance(): MainActivity? = activeRef?.get()
@@ -97,6 +99,7 @@ class MainActivity : Activity() {
         Cfg.init(this)
         Store.init(this)
         Db.init(this)
+        StudioDb.init(this)
         DisplayController.init(this)
         RootBridge.init(this)
         Screen.init(this)
@@ -237,6 +240,7 @@ class MainActivity : Activity() {
         }
         dlg.setOnDismissListener {
             Ui.main.removeCallbacks(refreshTick)
+            QrOverlayManager.hideDexOverlay()
             if (qrDlg === dlg) qrDlg = null
         }
         qrDlg = dlg
@@ -1600,8 +1604,172 @@ Samsung S8+ / One UI Keep-Alive Checklist:
         c4.addView(Ui.divider(this))
         c4.addView(Ui.text(this, "LocalDrop TV Studio ${Cfg.VERSION}  ·  ${Build.MODEL}  ·  Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})", 12f, Ui.MUTED))
 
+        // Kiosk Mode & Photo/Video Folders Card (SQLite StudioDb)
+        val cKiosk = Ui.card(this, 14)
+        cKiosk.addView(Ui.section(this, "📺 وضع الكشك ومجلدات الصور والفيديو (قاعدة البيانات)"))
+        val kFoldersRow = Ui.hbox(this)
+        kFoldersRow.addView(Ui.weight(Ui.button(this, "+ مجلد صور", Ui.ACCENT) { showAddFolderOptions("photo") }))
+        kFoldersRow.addView(Ui.weight(Ui.button(this, "+ مجلد فيديو", Ui.ACCENT) { showAddFolderOptions("video") }))
+        kFoldersRow.addView(Ui.weight(Ui.button(this, "↻ فحص", Ui.CARD2) {
+            bg.execute {
+                val n = StudioDb.rescanAllFolders()
+                Ui.toast(this, "تم فحص $n ملف وإضافته لقائمة التشغيل")
+                Ui.main.post { if (tab == TAB_SETTINGS) showTab(TAB_SETTINGS) }
+            }
+        }))
+        cKiosk.addView(kFoldersRow)
+
+        val folders = StudioDb.listFolders()
+        val itemsCount = StudioDb.listPlaylist(onlyEnabled = true).size
+        cKiosk.addView(Ui.text(this, "المجلدات (${folders.size})  ·  عناصر التشغيل النشطة ($itemsCount)", 12.5f, Ui.MUTED))
+        for (fd in folders) {
+            val row = Ui.hbox(this)
+            row.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 4))
+            val tag = if (fd.kind == "video") "🎬" else "🖼️"
+            val tx = Ui.text(this, "$tag ${fd.label}\n${fd.path}", 12f, if (fd.enabled) Ui.TEXT else Ui.MUTED)
+            row.addView(tx, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(Ui.button(this, if (fd.enabled) "تعطيل" else "تفعيل", Ui.CARD2) {
+                StudioDb.toggleFolder(fd.id, !fd.enabled)
+                showTab(TAB_SETTINGS)
+            }.also { it.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0) })
+            row.addView(Ui.button(this, "حذف", Ui.RED_DIM) {
+                StudioDb.removeFolder(fd.id)
+                showTab(TAB_SETTINGS)
+            }.also { it.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0) })
+            cKiosk.addView(row)
+        }
+        cKiosk.addView(Ui.divider(this))
+
+        cKiosk.addView(Ui.text(this, "نوع تشغيل الكشك", 13.5f, Ui.TEXT, true))
+        val kmRg = RadioGroup(this)
+        val kmOpts = listOf("mixed" to "مختلط (صور + فيديو)", "photo" to "صور فقط", "video" to "فيديو فقط")
+        for ((i, pair) in kmOpts.withIndex()) {
+            val rb = RadioButton(this).apply {
+                id = 3100 + i
+                text = pair.second
+                setTextColor(Ui.TEXT)
+            }
+            kmRg.addView(rb)
+        }
+        val curKm = kmOpts.indexOfFirst { it.first == StudioDb.kioskMode() }.coerceAtLeast(0)
+        kmRg.check(3100 + curKm)
+        kmRg.setOnCheckedChangeListener { _, id ->
+            StudioDb.setConfig("kiosk_mode", kmOpts[(id - 3100).coerceIn(0, 2)].first)
+        }
+        cKiosk.addView(kmRg)
+
+        cKiosk.addView(Ui.text(this, "مدة عرض كل صورة (بالثواني)", 13f, Ui.MUTED))
+        val secRow = Ui.hbox(this)
+        val secInp = Ui.inputField(this, "6", StudioDb.slideSeconds().toString(), false, true).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        secRow.addView(secInp, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = Ui.dp(this@MainActivity, 8) })
+        secRow.addView(Ui.button(this, "حفظ", Ui.CARD2) {
+            val sec = (secInp.text.toString().toIntOrNull() ?: 6).coerceIn(1, 3600)
+            StudioDb.setConfig("slide_seconds", sec.toString())
+            Ui.toast(this, "مدة العرض: $sec ثانية ✓")
+        })
+        cKiosk.addView(secRow)
+
+        cKiosk.addView(Ui.switchRow(this, "تكرار القائمة تلقائياً (Loop)", "إعادة التشغيل عند انتهاء جميع الملفات", StudioDb.kioskLoop()) {
+            StudioDb.setConfig("kiosk_loop", if (it) "1" else "0")
+        })
+        cKiosk.addView(Ui.switchRow(this, "ترتيب عشوائي (Shuffle)", "تبديل ترتيب الصور والفيديو في كل دورة", StudioDb.kioskShuffle()) {
+            StudioDb.setConfig("kiosk_shuffle", if (it) "1" else "0")
+        })
+        cKiosk.addView(Ui.switchRow(this, "كتم صوت الفيديوهات", "تشغيل الفيديو صامتاً للخلفيات والعروض", StudioDb.kioskMute()) {
+            StudioDb.setConfig("kiosk_mute", if (it) "1" else "0")
+        })
+        cKiosk.addView(Ui.switchRow(this, "تشغيل الكشك تلقائياً عند توصيل DeX", "يبدأ عرض الصور والفيديو مباشرة عند فتح شاشة التلفاز", StudioDb.kioskAutostartDex()) {
+            StudioDb.setConfig("kiosk_autostart_dex", if (it) "1" else "0")
+        })
+
+        val kActRow = Ui.hbox(this)
+        kActRow.setPadding(0, Ui.dp(this, 8), 0, 0)
+        kActRow.addView(Ui.weight(Ui.button(this, "▶ تشغيل الكشك الآن", Ui.ACCENT) {
+            CommandRouter.onCommand(this, "kiosk_start", org.json.JSONObject())
+        }))
+        kActRow.addView(Ui.weight(Ui.button(this, "⏹ إيقاف الكشك", Ui.RED_DIM) {
+            CommandRouter.onCommand(this, "kiosk_stop", org.json.JSONObject())
+        }))
+        cKiosk.addView(kActRow)
+
         content.addView(c0)
+        content.addView(cKiosk)
         content.addView(Ui.grid2(this, listOf(c1, c2, c3, c4)))
+    }
+
+    private fun showAddFolderOptions(kind: String) {
+        val label = if (kind == "video") "الفيديو" else "الصور"
+        val items = arrayOf(
+            "تصفح المجلدات مباشرة (مستحسن)",
+            "اختيار عبر مدير ملفات النظام (SAF)",
+            "إدخال المسار يدوياً",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("إضافة مجلد $label")
+            .setItems(items) { _, w ->
+                when (w) {
+                    0 -> browseFolderPickerDialog(kind, "")
+                    1 -> {
+                        val code = if (kind == "video") REQ_VIDEO_DIR else REQ_PHOTO_DIR
+                        try {
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), code)
+                        } catch (_: Exception) {
+                            browseFolderPickerDialog(kind, "")
+                        }
+                    }
+                    else -> {
+                        val e = Ui.inputField(this, "/storage/emulated/0/${if (kind == "video") "Movies" else "Pictures"}", "", false, true)
+                        AlertDialog.Builder(this)
+                            .setTitle("مسار مجلد $label")
+                            .setView(e)
+                            .setPositiveButton("إضافة") { _, _ ->
+                                val p = e.text.toString().trim()
+                                if (p.isNotEmpty()) {
+                                    bg.execute {
+                                        StudioDb.addFolder(kind, p)
+                                        Ui.main.post { if (tab == TAB_SETTINGS) showTab(TAB_SETTINGS) }
+                                    }
+                                }
+                            }
+                            .setNegativeButton(android.R.string.cancel, null)
+                            .show()
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun browseFolderPickerDialog(kind: String, path: String) {
+        val snap = StudioDb.browseDirectories(path)
+        val cur = snap.optString("current", "")
+        val parent = snap.optString("parent", "")
+        val dirs = snap.optJSONArray("dirs") ?: org.json.JSONArray()
+        val entries = ArrayList<Pair<String, String>>()
+        if (parent.isNotEmpty()) entries.add("⬆ .. (رجوع)" to parent)
+        for (i in 0 until dirs.length()) {
+            val d = dirs.getJSONObject(i)
+            val ph = d.optInt("photos", 0)
+            val vd = d.optInt("videos", 0)
+            val badge = if (ph + vd > 0) "  (🖼️$ph 🎬$vd)" else ""
+            entries.add("📁 ${d.optString("name")}$badge" to d.optString("path"))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("📁 $cur")
+            .setItems(entries.map { it.first }.toTypedArray()) { _, w ->
+                browseFolderPickerDialog(kind, entries[w].second)
+            }
+            .setPositiveButton("✅ اختيار هذا المجلد") { _, _ ->
+                bg.execute {
+                    StudioDb.addFolder(kind, cur)
+                    Ui.toast(this, "تمت إضافة المجلد ✓")
+                    Ui.main.post { if (tab == TAB_SETTINGS) showTab(TAB_SETTINGS) }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     // ================================================================== results
@@ -1663,6 +1831,19 @@ Samsung S8+ / One UI Keep-Alive Checklist:
                         val ok = src.isFile && FileOps.copyToSafUri(this, src, uri)
                         Ui.toast(this, s(if (ok) R.string.saved else R.string.move_failed))
                     }
+                }
+            }
+            REQ_PHOTO_DIR, REQ_VIDEO_DIR -> {
+                val uri = data.data ?: return
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Exception) {
+                }
+                val kind = if (requestCode == REQ_VIDEO_DIR) "video" else "photo"
+                bg.execute {
+                    StudioDb.addFolder(kind, uri.toString())
+                    Ui.toast(this, "تمت إضافة المجلد لقائمة الكشك ✓")
+                    Ui.main.post { if (tab == TAB_SETTINGS) showTab(TAB_SETTINGS) }
                 }
             }
         }

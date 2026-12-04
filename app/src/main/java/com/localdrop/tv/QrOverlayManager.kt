@@ -55,22 +55,14 @@ object QrOverlayManager {
         appCtx = c
         val ext = Util.externalDisplay(c)
         val act = MainActivity.activeInstance()
-        val actDid = act?.let { Util.currentDisplayId(it) } ?: -1
 
-        // If MainActivity is open on foreground, show a clean native AlertDialog popup on its window
+        // Prefer a normal native AlertDialog popup inside MainActivity whenever foreground (never locks screen!)
         if (act != null && !act.isFinishing) {
             act.runOnUiThread { act.showQrPopupDialog() }
-        } else {
-            val st = DisplayController.state
-            launchQrActivityOnDisplay(c, if (ext != null && st.displayId == ext.id) ext.id else Display.DEFAULT_DISPLAY)
+            return
         }
-
-        // If DeX secondary display is active (and not already hosting MainActivity's popup), show floating DeX QR card
-        if (ext != null && !ext.isDefault && actDid != ext.id) {
-            if (Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(c)) {
-                showDexOverlay(c, ext.id)
-            }
-        }
+        val st = DisplayController.state
+        launchQrActivityOnDisplay(c, if (ext != null && st.displayId == ext.id) ext.id else Display.DEFAULT_DISPLAY)
     }
 
     fun launchQrActivityOnDisplay(ctx: Context, displayId: Int) {
@@ -188,8 +180,11 @@ object QrOverlayManager {
                     flags,
                     PixelFormat.TRANSLUCENT,
                 ).apply {
-                    gravity = Gravity.CENTER
+                    gravity = Gravity.TOP or Gravity.END
+                    x = Ui.dp(dctx, 18)
+                    y = Ui.dp(dctx, 18)
                 }
+                root.setOnClickListener { hideDexOverlay() }
 
                 dexWm = wm
                 dexView = root

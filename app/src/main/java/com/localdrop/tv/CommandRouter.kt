@@ -5,9 +5,9 @@ import android.content.Intent
 import org.json.JSONObject
 
 /**
- * Module 7: Unified WebSocket / HTTP Command Router (Part 5 + Part 6).
- * All commands from the HTML Studio Controller go through one central dispatcher:
- *   onCommand(ctx, action, params) -> executes cleanly on ActiveDisplay.
+ * Module 7: Unified WebSocket / HTTP / SQLite Command Router (Part 5 + Studio DB + Kiosk).
+ * Real-time controls run directly via WebSocket/Input; state-heavy Studio/Kiosk actions
+ * synchronize with SQLite StudioDb so state survives restarts & multiple controller phones.
  */
 object CommandRouter {
     data class Result(val ok: Boolean, val payload: JSONObject)
@@ -19,7 +19,7 @@ object CommandRouter {
         val action = action0.trim().lowercase()
         val st = DisplayController.state
         return when (action) {
-            // ------------------------------------------------------------------ TV Studio actions
+            // ------------------------------------------------------------------ TV Studio & Kiosk actions
             "open_app", "launch" -> {
                 val target = params.optString("package", params.optString("target", ""))
                 val disp = params.optString("display", "")
@@ -36,14 +36,90 @@ object CommandRouter {
                 StudioStageActivity.launchVideo(ctx, url)
                 Result(true, JSONObject().put("action", "play_video").put("ok", true).put("url", url).put("display", st.displayId))
             }
+            "kiosk_start" -> {
+                params.optString("kiosk_mode", "").takeIf { it.isNotEmpty() }?.let { StudioDb.setConfig("kiosk_mode", it) }
+                StudioDb.setConfig("kiosk_enabled", "1")
+                StudioDb.setConfig("kiosk_state", "playing")
+                val itemId = params.optLong("item_id", -1L)
+                StudioStageActivity.launchKiosk(ctx, itemId)
+                Result(true, JSONObject().put("action", "kiosk_start").put("ok", true).put("display", st.displayId))
+            }
+            "kiosk_stop" -> {
+                StudioDb.setConfig("kiosk_enabled", "0")
+                StudioDb.setConfig("kiosk_state", "stopped")
+                StudioStageActivity.handleMediaCommand("stop")
+                Result(true, JSONObject().put("action", "kiosk_stop").put("ok", true))
+            }
+            "kiosk_pause" -> {
+                StudioStageActivity.handleMediaCommand("pause")
+                Result(true, JSONObject().put("action", "kiosk_pause").put("ok", true))
+            }
+            "kiosk_resume" -> {
+                StudioStageActivity.handleMediaCommand("resume")
+                Result(true, JSONObject().put("action", "kiosk_resume").put("ok", true))
+            }
+            "kiosk_next" -> {
+                if (!StudioStageActivity.handleMediaCommand("next")) StudioStageActivity.launchKiosk(ctx)
+                Result(true, JSONObject().put("action", "kiosk_next").put("ok", true))
+            }
+            "kiosk_prev" -> {
+                if (!StudioStageActivity.handleMediaCommand("prev")) StudioStageActivity.launchKiosk(ctx)
+                Result(true, JSONObject().put("action", "kiosk_prev").put("ok", true))
+            }
+            "kiosk_play_item" -> {
+                val id = params.optLong("id", params.optLong("item_id", -1L))
+                StudioDb.setConfig("kiosk_state", "playing")
+                if (!StudioStageActivity.jumpToItem(id)) StudioStageActivity.launchKiosk(ctx, id)
+                Result(true, JSONObject().put("action", "kiosk_play_item").put("ok", true).put("id", id))
+            }
+            "add_folder" -> {
+                val f = StudioDb.addFolder(
+                    params.optString("kind", "photo"),
+                    params.optString("path", ""),
+                    params.optString("label", "")
+                )
+                Result(f != null, JSONObject().put("action", "add_folder").put("ok", f != null).put("folder", f?.toJson() ?: JSONObject()))
+            }
+            "remove_folder" -> {
+                StudioDb.removeFolder(params.optLong("id", -1L))
+                Result(true, JSONObject().put("action", "remove_folder").put("ok", true))
+            }
+            "toggle_folder" -> {
+                StudioDb.toggleFolder(params.optLong("id", -1L), params.optBoolean("enabled", true))
+                Result(true, JSONObject().put("action", "toggle_folder").put("ok", true))
+            }
+            "rescan_folders" -> {
+                val count = StudioDb.rescanAllFolders()
+                Result(true, JSONObject().put("action", "rescan_folders").put("ok", true).put("scanned", count))
+            }
+            "add_media_item" -> {
+                val it = StudioDb.addPlaylistItem(params.optString("kind", "photo"), params.optString("uri", ""), params.optString("title", ""))
+                Result(it != null, JSONObject().put("action", "add_media_item").put("ok", it != null))
+            }
+            "toggle_media_item" -> {
+                StudioDb.setItemEnabled(params.optLong("id", -1L), params.optBoolean("enabled", true))
+                Result(true, JSONObject().put("action", "toggle_media_item").put("ok", true))
+            }
+            "delete_media_item" -> {
+                StudioDb.deletePlaylistItem(params.optLong("id", -1L))
+                Result(true, JSONObject().put("action", "delete_media_item").put("ok", true))
+            }
+            "set_kiosk_config" -> {
+                StudioDb.setConfigBulk(params)
+                Result(true, JSONObject().put("action", "set_kiosk_config").put("ok", true).put("config", StudioDb.configJson()))
+            }
             "show_overlay" -> {
                 val visible = params.optBoolean("visible", true)
                 val title = params.optString("title", params.optString("text", ""))
                 val sub = params.optString("subtitle", "")
+                StudioDb.setConfig("lower_third_title", title)
+                StudioDb.setConfig("lower_third_subtitle", sub)
+                StudioDb.setConfig("lower_third_visible", if (visible) "1" else "0")
                 if (visible) StudioOverlay.showLowerThird(title, sub) else StudioOverlay.hideLowerThird()
                 Result(true, JSONObject().put("action", "show_overlay").put("ok", true).put("visible", visible).put("display", st.displayId))
             }
             "hide_overlay" -> {
+                StudioDb.setConfig("lower_third_visible", "0")
                 StudioOverlay.hideLowerThird()
                 Result(true, JSONObject().put("action", "hide_overlay").put("ok", true))
             }
@@ -72,6 +148,8 @@ object CommandRouter {
                     .put("set_display_id", RootBridge.supportsDisplayId)
                     .put("capture_mode", Screen.mode)
                     .put("screen", Screen.running)
+                    .put("kiosk_state", StudioDb.getConfig("kiosk_state", "stopped"))
+                    .put("db_seq", StudioDb.seq)
                     .put("error", Cfg.lastError))
             }
             "set_quality" -> {

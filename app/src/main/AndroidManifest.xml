@@ -56,14 +56,14 @@
             android:name=".ProjectionActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|smallestScreenSize|uiMode"
             android:exported="false"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+            android:theme="@android:style/Theme.Material.Dialog.NoActionBar" />
 
         <activity
             android:name=".QrActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|smallestScreenSize|uiMode"
             android:exported="false"
             android:launchMode="singleTop"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+            android:theme="@android:style/Theme.Material.Dialog.NoActionBar" />
 
         <activity
             android:name=".StudioStageActivity"

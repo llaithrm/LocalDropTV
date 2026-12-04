@@ -870,6 +870,63 @@ input[type=checkbox]{accent-color:var(--brand)}
             <button class="btn sm" onclick="studioCmd('get_status')">🔄 Refresh Status</button>
           </div>
         </div>
+
+        <div class="st-sec" id="kioskDbSection">
+          <div class="st-hd">
+            <span>4️⃣ [Kiosk Mode & SQLite Media Folders]</span>
+            <span class="st-pill" id="kioskStatePill">STOPPED</span>
+          </div>
+          <div class="st-row">
+            <button class="btn primary sm" onclick="enqueueDbCmd('kiosk_start')">▶ تشغيل الكشك (TV)</button>
+            <button class="btn sm" onclick="enqueueDbCmd('kiosk_pause')">⏸ إيقاف مؤقت</button>
+            <button class="btn sm" onclick="enqueueDbCmd('kiosk_prev')">⏮</button>
+            <button class="btn sm" onclick="enqueueDbCmd('kiosk_next')">⏭</button>
+            <button class="btn sm" onclick="enqueueDbCmd('kiosk_stop')">⏹ إيقاف</button>
+          </div>
+          <div class="st-row" style="font-size:12px">
+            <select id="kioskModeSel" onchange="kioskSaveConfig()">
+              <option value="mixed">🎞️ مختلط (صور + فيديو)</option>
+              <option value="photo">🖼️ صور فقط</option>
+              <option value="video">🎬 فيديو فقط</option>
+            </select>
+            <input id="kioskSecInp" type="number" min="1" max="3600" value="6" style="max-width:85px" title="مدة عرض الصورة بالثواني">
+            <button class="btn sm" onclick="kioskSaveConfig()">💾 حفظ المدة</button>
+          </div>
+          <div class="st-row" style="font-size:12px;color:#cbd5e1">
+            <label><input type="checkbox" id="kioskLoopChk" checked onchange="kioskSaveConfig()"> تكرار</label>
+            <label><input type="checkbox" id="kioskShuffleChk" onchange="kioskSaveConfig()"> عشوائي</label>
+            <label><input type="checkbox" id="kioskMuteChk" onchange="kioskSaveConfig()"> كتم الفيديو</label>
+            <label><input type="checkbox" id="kioskDexChk" onchange="kioskSaveConfig()"> تشغيل تلقائي عند DeX</label>
+          </div>
+          <div class="st-row">
+            <button class="btn primary sm" onclick="openFolderBrowser('photo')">📁+ مجلد صور</button>
+            <button class="btn primary sm" onclick="openFolderBrowser('video')">📁+ مجلد فيديو</button>
+            <button class="btn sm" onclick="dbFolderOp({op:'rescan'})">↻ فحص المجلدات</button>
+            <button class="btn sm" onclick="loadStudioDb(true)">🔄 تحديث القاعدة</button>
+          </div>
+          <div id="kioskNowPlaying" style="font-size:11.5px;color:#38bdf8"></div>
+          <div id="kioskFoldersList" style="display:flex;flex-direction:column;gap:5px;max-height:140px;overflow-y:auto"></div>
+          <div style="font-size:11.5px;font-weight:800;color:#e2e8f0;margin-top:4px">🎞️ قائمة تشغيل قاعدة البيانات (<span id="kioskPlCount">0</span>):</div>
+          <div id="kioskPlaylistBox" style="display:flex;flex-direction:column;gap:4px;max-height:190px;overflow-y:auto"></div>
+          <div style="font-size:11px;color:var(--muted)" id="kioskQueueSummary"></div>
+        </div>
+      </div>
+
+      <!-- نافذة تصفح مجلدات الهاتف لاختيار مجلد صور أو فيديو من المتصفح -->
+      <div class="modal" id="folderBrowseModal" style="display:none;position:fixed;inset:0;z-index:950;background:rgba(2,6,23,.82);align-items:center;justify-content:center;padding:16px">
+        <div style="background:#0f172a;border:1px solid rgba(56,189,248,.4);border-radius:16px;width:100%;max-width:440px;max-height:82vh;display:flex;flex-direction:column;overflow:hidden">
+          <div style="padding:12px 14px;border-bottom:1px solid rgba(148,163,184,.2);display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <b id="fbTitle" style="color:#fff;font-size:14px">📁 اختيار مجلد</b>
+            <button class="btn sm" onclick="$('#folderBrowseModal').style.display='none'">✕</button>
+          </div>
+          <div id="fbRoots" style="padding:8px 12px;display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid rgba(148,163,184,.12)"></div>
+          <div id="fbPath" style="padding:6px 12px;font-size:11.5px;color:#38bdf8;font-family:monospace;word-break:break-all;background:#09101d"></div>
+          <div id="fbList" style="flex:1;overflow-y:auto;padding:8px 12px;display:flex;flex-direction:column;gap:6px"></div>
+          <div style="padding:10px 12px;border-top:1px solid rgba(148,163,184,.2);display:flex;gap:8px;justify-content:flex-end">
+            <button class="btn sm" onclick="$('#folderBrowseModal').style.display='none'">إلغاء</button>
+            <button class="btn primary sm" onclick="confirmBrowseFolder()">✅ اختيار هذا المجلد</button>
+          </div>
+        </div>
       </div>
 
       <div class="clip-box">
@@ -1610,8 +1667,105 @@ async function loadPingMeta(){
       setRdpTouchMode(p.default_input==='touch'?'direct':'pointer',true);
     }
     applyHostPlatform(p);
+    loadStudioDb(false);
   }catch(e){}
 }
+
+let lastDbSeq=-1,fbKind='photo',fbCurPath='';
+async function loadStudioDb(force){
+  if(!isAndroidHost)return;
+  try{
+    const r=await api('/api/studio/db');if(!r.ok)return;
+    const d=await r.json();
+    if(!force&&d.seq===lastDbSeq)return;
+    lastDbSeq=d.seq;
+    const cfg=d.config||{};
+    if($('#kioskModeSel'))$('#kioskModeSel').value=cfg.kiosk_mode||'mixed';
+    if($('#kioskSecInp')&&document.activeElement!==$('#kioskSecInp'))$('#kioskSecInp').value=cfg.slide_seconds||'6';
+    if($('#kioskLoopChk'))$('#kioskLoopChk').checked=cfg.kiosk_loop!=='0';
+    if($('#kioskShuffleChk'))$('#kioskShuffleChk').checked=cfg.kiosk_shuffle==='1';
+    if($('#kioskMuteChk'))$('#kioskMuteChk').checked=cfg.kiosk_mute==='1';
+    if($('#kioskDexChk'))$('#kioskDexChk').checked=cfg.kiosk_autostart_dex==='1';
+    if($('#kioskStatePill'))$('#kioskStatePill').textContent=(cfg.kiosk_state||'stopped').toUpperCase();
+    if($('#kioskNowPlaying'))$('#kioskNowPlaying').textContent=cfg.kiosk_now_playing_title?('Now playing: '+cfg.kiosk_now_playing_title):'';
+
+    const fBox=$('#kioskFoldersList');
+    if(fBox){
+      const fl=d.folders||[];
+      fBox.innerHTML=fl.length?fl.map(f=>`<div style="display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.04);padding:6px 8px;border-radius:8px;font-size:11.5px">
+        <span>${f.kind==='video'?'🎬':'🖼️'}</span>
+        <div style="flex:1;min-width:0"><b style="color:#fff">${esc(f.label)}</b><div style="color:var(--muted);font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" dir="ltr">${esc(f.path)}</div></div>
+        <button class="btn sm" onclick="dbFolderOp({op:'toggle',id:${f.id},enabled:${!f.enabled}})">${f.enabled?'✓':'✕'}</button>
+        <button class="btn sm" onclick="dbFolderOp({op:'remove',id:${f.id}})">🗑</button>
+      </div>`).join(''):'<div style="color:var(--muted);font-size:11.5px">لا توجد مجلدات مضافة بعد (يستخدم الوارد تلقائياً)</div>';
+    }
+    const pBox=$('#kioskPlaylistBox'),pl=d.playlist||[];
+    if($('#kioskPlCount'))$('#kioskPlCount').textContent=String(pl.length);
+    if(pBox){
+      pBox.innerHTML=pl.length?pl.slice(0,150).map(it=>`<div style="display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.03);padding:5px 8px;border-radius:7px;font-size:11.5px">
+        <span>${it.kind==='video'?'🎬':'🖼️'}</span>
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:${it.enabled?'#e2e8f0':'#64748b'}">${esc(it.title)}</span>
+        <button class="btn primary sm" onclick="enqueueDbCmd('kiosk_play_item',{id:${it.id}})">▶</button>
+        <button class="btn sm" onclick="dbItemOp({op:'toggle',id:${it.id},enabled:${!it.enabled}})">${it.enabled?'✓':'✕'}</button>
+        <button class="btn sm" onclick="dbItemOp({op:'delete',id:${it.id}})">🗑</button>
+      </div>`).join(''):'<div style="color:var(--muted);font-size:11.5px">القائمة فارغة — أضف مجلد صور أو فيديو</div>';
+    }
+    const qBox=$('#kioskQueueSummary'),ql=d.queue||[];
+    if(qBox){
+      qBox.textContent=ql.length?('DB Queue (latest): '+ql.slice(0,3).map(q=>q.action+':'+q.status).join(' | ')):'DB Queue ready';
+    }
+  }catch(e){}
+}
+
+window.enqueueDbCmd=async(action,params)=>{
+  const body=Object.assign({action},params||{});
+  const r=await api('/api/studio/db/queue',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).catch(()=>null);
+  if(r&&r.ok){toast('✓ تم الإرسال عبر قاعدة البيانات: '+action,1500);setTimeout(()=>loadStudioDb(true),350)}
+  else toast('تعذّر تنفيذ الأمر عبر القاعدة',2200);
+};
+window.kioskSaveConfig=async()=>{
+  const body={
+    kiosk_mode:($('#kioskModeSel')&&$('#kioskModeSel').value)||'mixed',
+    slide_seconds:String(Math.max(1,parseInt(($('#kioskSecInp')&&$('#kioskSecInp').value)||'6',10)||6)),
+    kiosk_loop:$('#kioskLoopChk')&&$('#kioskLoopChk').checked?'1':'0',
+    kiosk_shuffle:$('#kioskShuffleChk')&&$('#kioskShuffleChk').checked?'1':'0',
+    kiosk_mute:$('#kioskMuteChk')&&$('#kioskMuteChk').checked?'1':'0',
+    kiosk_autostart_dex:$('#kioskDexChk')&&$('#kioskDexChk').checked?'1':'0',
+  };
+  await api('/api/studio/db/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  toast('💾 تم حفظ إعدادات الكشك في قاعدة البيانات',1600);
+  loadStudioDb(true);
+};
+window.dbFolderOp=async(body)=>{
+  await api('/api/studio/db/folder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  loadStudioDb(true);
+};
+window.dbItemOp=async(body)=>{
+  await api('/api/studio/db/item',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  loadStudioDb(true);
+};
+window.openFolderBrowser=async(kind,path='')=>{
+  fbKind=kind;
+  $('#fbTitle').textContent=kind==='video'?'📁 اختيار مجلد فيديو':'📁 اختيار مجلد صور';
+  $('#folderBrowseModal').style.display='flex';
+  const r=await api('/api/studio/browse-dirs?path='+encodeURIComponent(path)).catch(()=>null);
+  if(!r||!r.ok){toast('تعذّر قراءة المجلدات');return}
+  const d=await r.json();
+  fbCurPath=d.current||'';
+  $('#fbPath').textContent=fbCurPath;
+  $('#fbRoots').innerHTML=(d.roots||[]).map(rt=>`<button class="btn sm" onclick="openFolderBrowser('${kind}','${esc(rt.path).replace(/'/g,"\\'")}')">${esc(rt.name)}</button>`).join('');
+  let rows='';
+  if(d.parent)rows+=`<button class="btn sm" style="text-align:right;justify-content:flex-start" onclick="openFolderBrowser('${kind}','${esc(d.parent).replace(/'/g,"\\'")}')">⬆ .. (رجوع)</button>`;
+  rows+=(d.dirs||[]).map(x=>`<button class="btn sm" style="display:flex;justify-content:space-between;text-align:right" onclick="openFolderBrowser('${kind}','${esc(x.path).replace(/'/g,"\\'")}')"><span>📁 ${esc(x.name)}</span><small style="color:var(--muted)">🖼️${x.photos} 🎬${x.videos}</small></button>`).join('');
+  $('#fbList').innerHTML=rows||'<div style="color:var(--muted);font-size:12px">لا توجد مجلدات فرعية</div>';
+};
+window.confirmBrowseFolder=async()=>{
+  if(!fbCurPath)return;
+  $('#folderBrowseModal').style.display='none';
+  toast('⏳ جارٍ فحص المجلد وإضافته...');
+  await dbFolderOp({op:'add',kind:fbKind,path:fbCurPath});
+  toast('✅ تمت إضافة المجلد لقائمة الكشك ✓',2200);
+};
 
 function applyHostPlatform(p){
   const a=isAndroidHost;
@@ -3530,6 +3684,7 @@ async function poll(){
       renderMessages();if(gotOther&&!chatVisible()){unread++;updateBadge()}
     }else if(d.reset){renderMessages()}
     if(d.files){filesSig=d.fsig;allFiles=d.files;renderFiles();syncStudioMediaLists()}
+    if(isAndroidHost&&($('#p-ctrl').classList.contains('on')))loadStudioDb(false);
   }catch(e){
     fails++;
     if(fails>=2)setNetworkVisual('off');
