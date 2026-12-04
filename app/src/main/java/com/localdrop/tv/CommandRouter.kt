@@ -15,10 +15,14 @@ object CommandRouter {
     @Volatile var onServerRestartRequested: (() -> Unit)? = null
     @Volatile var onDisplayModeChanged: (() -> Unit)? = null
 
-    fun onCommand(ctx: Context, action0: String, params: JSONObject): Result {
+    fun onCommand(ctx: Context, action0: String, params: JSONObject, tid: Long = 0L): Result {
         val action = action0.trim().lowercase()
         val st = DisplayController.state
-        return when (action) {
+        val dispLbl = "${st.mode}:D${st.displayId}(${st.width}x${st.height})"
+        if (action !in setOf("move", "move_abs", "mouse", "touch", "scroll", "get_status", "ping")) {
+            BlackBox.record("I", "CMD", "Router exec: $action", "display" to st.displayId, "mode" to st.mode)
+        }
+        val res = when (action) {
             // ------------------------------------------------------------------ TV Studio & Kiosk actions
             "open_app", "launch" -> {
                 val target = params.optString("package", params.optString("target", ""))
@@ -198,9 +202,17 @@ object CommandRouter {
             else -> {
                 val copy = JSONObject(params.toString())
                 copy.put("action", action)
-                Input.handle(copy)
-                Result(true, JSONObject().put("action", action).put("ok", true))
+                Input.handle(copy, tid)
+                return Result(true, JSONObject().put("action", action).put("ok", true).put("tid", tid))
             }
         }
+        if (tid > 0L) {
+            val stWord = if (res.ok) "ok" else "failed"
+            val rsn = if (res.ok) "CommandRouter -> ${res.payload.optString("action", action)} ok"
+            else "CommandRouter FAILED: ${res.payload.optString("err", "error")}"
+            BlackBox.updateTraceRouting(tid, dispLbl, "", "router")
+            BlackBox.finishTrace(tid, stWord, rsn, "router", res.payload.toString().take(120))
+        }
+        return res
     }
 }

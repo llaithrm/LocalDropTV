@@ -39,6 +39,7 @@ class InputService : AccessibilityService() {
     private fun ensureInit() {
         try {
             Cfg.init(this)
+            BlackBox.init(this)
             Input.init(this)
         } catch (e: Exception) {
             lastError = e.toString()
@@ -65,9 +66,11 @@ class InputService : AccessibilityService() {
         ensureInit()
         inst = this
         lastError = ""
+        BlackBox.record("STATE", "ACC_SVC", "AccessibilityService connected")
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        BlackBox.record("STATE", "ACC_SVC", "AccessibilityService unbound")
         live.abort()
         pad.abort()
         hideCursorNow()
@@ -125,13 +128,15 @@ class InputService : AccessibilityService() {
     }
 
     /** A complete gesture (all fingers known): taps, clicks, swipes, pinches. */
-    fun gesture(strokes: List<Stroke>) {
+    fun gesture(strokes: List<Stroke>, tid: Long = 0L) {
         if (strokes.isEmpty()) return
+        val startMs = SystemClock.uptimeMillis()
         main.post {
             try {
                 live.abort()
                 val mx = maxX()
                 val my = maxY()
+                val did = targetDisplayId()
                 val b = newBuilder()
                 var n = 0
                 for (s in strokes) {
@@ -149,9 +154,34 @@ class InputService : AccessibilityService() {
                     b.addStroke(GestureDescription.StrokeDescription(path, start, dur))
                     n++
                 }
-                if (n > 0 && !dispatchGesture(b.build(), cb, main)) lastError = "dispatchGesture refused"
+                if (n <= 0) {
+                    if (tid > 0L) BlackBox.finishTrace(tid, "dropped", "Empty Accessibility gesture strokes")
+                    return@post
+                }
+                val callback = if (tid > 0L) {
+                    object : AccessibilityService.GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            gestures++
+                            val dt = (SystemClock.uptimeMillis() - startMs).coerceAtLeast(0L)
+                            BlackBox.finishTrace(tid, "ok", "Accessibility dispatchGesture(D$did) -> onCompleted (${dt}ms)")
+                        }
+
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            lastError = "gesture cancelled"
+                            val dt = (SystemClock.uptimeMillis() - startMs).coerceAtLeast(0L)
+                            BlackBox.record("W", "ACC_GESTURE", "Gesture cancelled by Android OS", "display" to did, "ms" to dt)
+                            BlackBox.finishTrace(tid, "cancelled", "Accessibility dispatchGesture(D$did) -> onCancelled after ${dt}ms")
+                        }
+                    }
+                } else cb
+                if (!dispatchGesture(b.build(), callback, main)) {
+                    lastError = "dispatchGesture refused"
+                    BlackBox.record("W", "ACC_GESTURE", "dispatchGesture refused", "display" to did)
+                    if (tid > 0L) BlackBox.finishTrace(tid, "rejected", "Accessibility dispatchGesture(D$did) returned false (refused)")
+                }
             } catch (e: Exception) {
                 lastError = e.toString()
+                if (tid > 0L) BlackBox.finishTrace(tid, "failed", "Accessibility gesture exc: ${e.message}")
             }
         }
     }
@@ -173,6 +203,7 @@ class InputService : AccessibilityService() {
         private var active = false
         private var lastTime = 0L
         private var wiggle = false
+        private val idleWatchdog = Runnable { abortSafely() }
         @Volatile var broken = false
 
         val isActive: Boolean get() = active
@@ -186,23 +217,45 @@ class InputService : AccessibilityService() {
             lastEnd = null
             desc = null
             lastTime = SystemClock.uptimeMillis()
+            main.removeCallbacks(idleWatchdog)
+            main.postDelayed(idleWatchdog, 1600L)
             pump()
         }
 
         fun add(p: FloatArray) {
             if (!active) return
+            main.removeCallbacks(idleWatchdog)
+            main.postDelayed(idleWatchdog, 1600L)
             pending.add(clamp(p))
             pump()
         }
 
         fun end(p: FloatArray?) {
+            main.removeCallbacks(idleWatchdog)
             if (!active) return
             if (p != null) pending.add(clamp(p))
             up = true
             pump()
         }
 
+        fun abortSafely() {
+            main.removeCallbacks(idleWatchdog)
+            if (!active) {
+                abort()
+                return
+            }
+            BlackBox.bump("acc.live_watchdog")
+            if (busy) {
+                main.postDelayed(idleWatchdog, 80L)
+            } else if (desc != null && lastEnd != null) {
+                end(lastEnd)
+            } else {
+                abort()
+            }
+        }
+
         fun abort() {
+            main.removeCallbacks(idleWatchdog)
             active = false
             pending.clear()
             desc = null
@@ -311,10 +364,17 @@ class InputService : AccessibilityService() {
     fun liveAdd(p: FloatArray) = onMain { live.add(p) }
     fun liveEnd(p: FloatArray?) = onMain { live.end(p) }
 
-    fun global(action: Int) {
+    fun global(action: Int, tid: Long = 0L) {
         onMain {
-            if (!performGlobalAction(action)) lastError = "global action $action refused"
-            else gestures++
+            val ok = performGlobalAction(action)
+            if (!ok) {
+                lastError = "global action $action refused"
+                BlackBox.record("W", "ACC_GLOBAL", lastError, "action" to action)
+                if (tid > 0L) BlackBox.finishTrace(tid, "failed", "Accessibility performGlobalAction($action) refused")
+            } else {
+                gestures++
+                if (tid > 0L) BlackBox.finishTrace(tid, "ok", "Accessibility performGlobalAction($action) -> true")
+            }
         }
     }
 
@@ -506,30 +566,20 @@ class InputService : AccessibilityService() {
         onMain {
             if (inst !== this) return@onMain
             val did = targetDisplayId()
+            // Never attach overlay via createDisplayContext on secondary/DeX displays (Samsung Android 8/9 freeze risk)
+            if (did != Display.DEFAULT_DISPLAY) {
+                hideCursorNow()
+                return@onMain
+            }
             if (cursorView != null && cursorDispId != did) hideCursorNow()
-            val sz = Util.displaySize(this, did)
+            val sz = Util.displaySize(this, Display.DEFAULT_DISPLAY)
             val d = resources.displayMetrics.density
             val off = (6f * d).toInt()
             val px = (nx.coerceIn(0f, 1f) * (sz[0] - 1)).toInt() - off
             val py = (ny.coerceIn(0f, 1f) * (sz[1] - 1)).toInt() - off
 
             if (cursorView == null) {
-                var wm: WindowManager? = null
-                var hostCtx: Context = this
-                if (did != Display.DEFAULT_DISPLAY && Build.VERSION.SDK_INT >= 26) {
-                    try {
-                        val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-                        val disp = dm.getDisplay(did)
-                        if (disp != null) {
-                            hostCtx = createDisplayContext(disp)
-                            wm = hostCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                        }
-                    } catch (_: Exception) {
-                        wm = null
-                        hostCtx = this
-                    }
-                }
-                if (wm == null) wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
                 val box = (36f * d).toInt().coerceAtLeast(48)
                 @Suppress("DEPRECATION")
                 val lp = WindowManager.LayoutParams(
@@ -538,42 +588,26 @@ class InputService : AccessibilityService() {
                     WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                     PixelFormat.TRANSLUCENT,
                 ).apply {
                     gravity = Gravity.TOP or Gravity.LEFT
                     x = px
                     y = py
                 }
-                val v = CursorSprite(hostCtx)
+                val v = CursorSprite(this)
                 v.pulse = pulse
                 val added = try {
                     wm.addView(v, lp)
                     true
                 } catch (_: Exception) {
-                    // Fallback to DEFAULT_DISPLAY if secondary display refuses overlay
-                    if (hostCtx !== this) {
-                        try {
-                            val fbWm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                            val fbView = CursorSprite(this).also { it.pulse = pulse }
-                            fbWm.addView(fbView, lp)
-                            wm = fbWm
-                            cursorView = fbView
-                            cursorWm = fbWm
-                            cursorLp = lp
-                            cursorDispId = did
-                            true
-                        } catch (_: Exception) {
-                            false
-                        }
-                    } else false
+                    false
                 }
-                if (added && cursorView == null) {
+                if (added) {
                     cursorView = v
                     cursorWm = wm
                     cursorLp = lp
-                    cursorDispId = did
+                    cursorDispId = Display.DEFAULT_DISPLAY
                 }
             } else {
                 val lp = cursorLp
@@ -655,6 +689,8 @@ class InputService : AccessibilityService() {
                             active = true
                             busy = true
                             lastTime = SystemClock.uptimeMillis()
+                            main.removeCallbacks(liftTask)
+                            main.postDelayed(liftTask, 2000L)
                             if (!dispatchGesture(GestureDescription.Builder().addStroke(s2).build(), cbPad, main)) abort()
                         } catch (_: Exception) {
                             abort()
@@ -811,6 +847,7 @@ class InputService : AccessibilityService() {
     fun padClick(button: String) = onMain { pad.click(button) }
     fun padScroll(dy: Float, dx: Float) = onMain { pad.scroll(dy, dx) }
     fun padDrag(down: Boolean) = onMain { pad.drag(down) }
+    fun abortActiveGestures() = onMain { live.abortSafely(); pad.abort() }
 
     // ------------------------------------------------------------------ D-Pad / TV Remote fallback (Phone / No-Root)
     private fun findFirstFocusable(n: AccessibilityNodeInfo?, depth: Int = 0): AccessibilityNodeInfo? {
@@ -823,31 +860,33 @@ class InputService : AccessibilityService() {
         return null
     }
 
-    fun dpad(dir: String) {
+    fun dpad(dir: String, tid: Long = 0L) {
         onMain {
             val root = rootInActiveWindow
             when (dir.lowercase()) {
-                "back" -> { global(GLOBAL_ACTION_BACK); return@onMain }
-                "home" -> { global(GLOBAL_ACTION_HOME); return@onMain }
-                "recents" -> { global(GLOBAL_ACTION_RECENTS); return@onMain }
-                "notifications" -> { global(GLOBAL_ACTION_NOTIFICATIONS); return@onMain }
-                "quick" -> { global(GLOBAL_ACTION_QUICK_SETTINGS); return@onMain }
+                "back" -> { global(GLOBAL_ACTION_BACK, tid); return@onMain }
+                "home" -> { global(GLOBAL_ACTION_HOME, tid); return@onMain }
+                "recents" -> { global(GLOBAL_ACTION_RECENTS, tid); return@onMain }
+                "notifications" -> { global(GLOBAL_ACTION_NOTIFICATIONS, tid); return@onMain }
+                "quick" -> { global(GLOBAL_ACTION_QUICK_SETTINGS, tid); return@onMain }
                 "ok", "center", "enter" -> {
                     val cur = root?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
                         ?: root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                     if (cur != null) {
                         if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                             gestures++
+                            if (tid > 0L) BlackBox.finishTrace(tid, "ok", "Accessibility focused node ACTION_CLICK -> true")
                             return@onMain
                         }
                         val b = android.graphics.Rect()
                         cur.getBoundsInScreen(b)
                         if (!b.isEmpty) {
-                            gesture(listOf(Stroke(listOf(floatArrayOf(b.exactCenterX(), b.exactCenterY())), 0, 45)))
+                            gesture(listOf(Stroke(listOf(floatArrayOf(b.exactCenterX(), b.exactCenterY())), 0, 45)), tid)
                             return@onMain
                         }
                     }
                     enter()
+                    if (tid > 0L) BlackBox.finishTrace(tid, "ok", "Accessibility dpad ok -> IME enter fallback")
                     return@onMain
                 }
             }
@@ -856,7 +895,10 @@ class InputService : AccessibilityService() {
                 "down" -> View.FOCUS_DOWN
                 "left" -> View.FOCUS_LEFT
                 "right" -> View.FOCUS_RIGHT
-                else -> return@onMain
+                else -> {
+                    if (tid > 0L) BlackBox.finishTrace(tid, "dropped", "Unsupported D-Pad dir '$dir'")
+                    return@onMain
+                }
             }
             val cur = root?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
                 ?: root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
@@ -866,12 +908,14 @@ class InputService : AccessibilityService() {
                 next.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
                 next.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                 gestures++
+                if (tid > 0L) BlackBox.finishTrace(tid, "ok", "Accessibility focusSearch($dir) -> focused next node")
                 return@onMain
             }
             if (cur != null && (root?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) == null)) {
                 cur.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
                 cur.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                 gestures++
+                if (tid > 0L) BlackBox.finishTrace(tid, "ok", "Accessibility focusSearch($dir) -> focused root node")
                 return@onMain
             }
             // Fallback directional swipe on content if window has no focusable nodes
@@ -886,7 +930,7 @@ class InputService : AccessibilityService() {
                 View.FOCUS_LEFT -> listOf(floatArrayOf(cx - dx, cy), floatArrayOf(cx + dx, cy))
                 else -> listOf(floatArrayOf(cx + dx, cy), floatArrayOf(cx - dx, cy))
             }
-            gesture(listOf(Stroke(pts, 0, 180)))
+            gesture(listOf(Stroke(pts, 0, 180)), tid)
         }
     }
 }

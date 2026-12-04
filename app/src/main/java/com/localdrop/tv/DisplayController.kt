@@ -48,10 +48,12 @@ object DisplayController {
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {
+            BlackBox.record("STATE", "DISPLAY", "DisplayManager onDisplayAdded", "id" to displayId)
             refresh(forceNotify = true)
         }
 
         override fun onDisplayRemoved(displayId: Int) {
+            BlackBox.record("STATE", "DISPLAY", "DisplayManager onDisplayRemoved", "id" to displayId)
             refresh(forceNotify = true)
         }
 
@@ -131,7 +133,19 @@ object DisplayController {
 
         val changed = (next != prev)
         state = next
-        if (changed) seq++
+        if (changed) {
+            seq++
+            BlackBox.bump("display.switch")
+            BlackBox.record(
+                "STATE",
+                "DISPLAY",
+                "ActiveDisplay switched",
+                "from" to "${prev.mode}:D${prev.displayId}(${prev.width}x${prev.height})",
+                "to" to "${next.mode}:D${next.displayId}(${next.width}x${next.height}@${next.dpi})",
+                "controlMode" to Cfg.controlMode,
+                "ls" to next.layerStack,
+            )
+        }
         if (changed || forceNotify) {
             for (cb in listeners) {
                 try {

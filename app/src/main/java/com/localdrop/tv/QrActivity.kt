@@ -149,6 +149,11 @@ class QrActivity : Activity() {
 
         val sc = ScrollView(this).apply { addView(card) }
         setContentView(sc)
+        try {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window.setLayout(Ui.dp(this, 360), ViewGroup.LayoutParams.WRAP_CONTENT)
+        } catch (_: Exception) {
+        }
         refreshQr()
     }
 

@@ -115,6 +115,7 @@ class Api(private val ctx: Context) {
                     .put("error", Cfg.lastError)
                     .put("kiosk_state", StudioDb.getConfig("kiosk_state", "stopped"))
                     .put("db_seq", StudioDb.seq)
+                    .put("deep_trace", Cfg.deepTrace)
                     .put("vol", vol[0]).put("vol_max", vol[1]).put("muted", vol[2] != 0)
                     .put("cid", Cfg.cid), cors = true)
             }
@@ -152,6 +153,14 @@ class Api(private val ctx: Context) {
                 .put("mode", DisplayController.state.mode))
             p == "/api/studio/db" -> Http.json(r, StudioDb.snapshotJson())
             p == "/api/studio/browse-dirs" -> Http.json(r, StudioDb.browseDirectories(r.q("path")))
+            p == "/api/blackbox" -> Http.json(r, BlackBox.snapshotJson(ctx))
+            p == "/api/blackbox/download" -> Http.bytes(
+                r,
+                200,
+                BlackBox.buildReportText(ctx).toByteArray(Charsets.UTF_8),
+                "text/plain; charset=utf-8",
+                mapOf("Content-Disposition" to "attachment; filename=\"localdrop_blackbox.txt\""),
+            )
             p == "/api/preview" -> preview(r)
             p == "/api/clipboard" -> Http.json(r, JSONObject().put("os_text", getClipboard()).put("history", Store.clipsJson()))
             p == "/api/remote/ws" -> remoteWs(r)
@@ -323,14 +332,24 @@ class Api(private val ctx: Context) {
             "/api/remote/input", "/api/studio/command" -> {
                 if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
                 val d = r.json()
-                val res = CommandRouter.onCommand(ctx, d.optString("action", ""), d)
-                Http.json(r, res.payload.put("error", res.payload.optString("err", "")))
+                val act = d.optString("action", "")
+                val cidSeq = d.optLong("_cid", 0L)
+                val tid = BlackBox.beginTrace("http", r.ip, act, BlackBox.summarizeCommand(d), cidSeq)
+                val res = CommandRouter.onCommand(ctx, act, d, tid)
+                val outObj = res.payload.put("error", res.payload.optString("err", "")).put("tid", tid)
+                if (cidSeq > 0L) outObj.put("_cid", cidSeq)
+                BlackBox.setTraceAck(tid, "http ok=${res.ok}")
+                Http.json(r, outObj)
             }
             "/api/remote/launch" -> {
                 if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
                 val d = r.json()
-                val res = CommandRouter.onCommand(ctx, "open_app", d)
-                Http.json(r, res.payload.put("error", res.payload.optString("err", "")))
+                val cidSeq = d.optLong("_cid", 0L)
+                val tid = BlackBox.beginTrace("http", r.ip, "open_app", BlackBox.summarizeCommand(d), cidSeq)
+                val res = CommandRouter.onCommand(ctx, "open_app", d, tid)
+                val outObj = res.payload.put("error", res.payload.optString("err", "")).put("tid", tid)
+                BlackBox.setTraceAck(tid, "launch ok=${res.ok}")
+                Http.json(r, outObj)
             }
             "/api/studio/db/queue" -> {
                 if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
@@ -367,6 +386,20 @@ class Api(private val ctx: Context) {
                     else -> StudioDb.addPlaylistItem(d.optString("kind", "photo"), d.optString("uri", ""), d.optString("title", ""))
                 }
                 Http.json(r, JSONObject().put("ok", true).put("snapshot", StudioDb.snapshotJson()))
+            }
+            "/api/blackbox/clear" -> {
+                BlackBox.clear()
+                Http.json(r, JSONObject().put("ok", true))
+            }
+            "/api/blackbox/trace" -> {
+                val d = r.json()
+                Cfg.deepTrace = d.optBoolean("on", !Cfg.deepTrace)
+                BlackBox.record("STATE", "BLACKBOX", "Deep trace toggled", "on" to Cfg.deepTrace, "by" to r.ip)
+                Http.json(r, JSONObject().put("ok", true).put("deep_trace", Cfg.deepTrace))
+            }
+            "/api/blackbox/client" -> {
+                BlackBox.recordWebClientBatch(r.json().optJSONArray("events"))
+                Http.json(r, JSONObject().put("ok", true))
             }
             "/api/devices/rename" -> {
                 val d = r.json()
@@ -492,6 +525,8 @@ class Api(private val ctx: Context) {
         val client = WsClient(r.out, wl)
         wsClients.add(client)
         ServerService.wsClientsCount = wsClients.size
+        BlackBox.bump("ws.connect")
+        BlackBox.record("STATE", "WS", "Controller connected", "ip" to r.ip, "clients" to wsClients.size, "display" to DisplayController.state.displayId)
         ServerService.updateNotificationNow()
 
         // Immediately send active Display / Mode / Input state so HTML follows Server automatically
@@ -523,16 +558,25 @@ class Api(private val ctx: Context) {
                         when {
                             t.startsWith("m ") -> {
                                 val a = t.split(" ")
-                                if (a.size >= 3) Input.moveRel(a[1].toDoubleOrNull() ?: 0.0, a[2].toDoubleOrNull() ?: 0.0)
+                                if (a.size >= 3) {
+                                    val dx = a[1].toDoubleOrNull() ?: 0.0
+                                    val dy = a[2].toDoubleOrNull() ?: 0.0
+                                    val tid = BlackBox.beginTrace("ws", r.ip, "move", "dx=${a[1]} dy=${a[2]}")
+                                    Input.moveRel(dx, dy, tid)
+                                }
                             }
                             t.startsWith("p") -> synchronized(wl) { Ws.send(r.out, ("P" + t.substring(1).take(64)).toByteArray(), 1) }
                             t.startsWith("{") -> try {
                                 val d = JSONObject(t)
                                 val act = d.optString("action", "")
-                                val res = CommandRouter.onCommand(ctx, act, d)
+                                val cidSeq = d.optLong("_cid", 0L)
+                                val tid = if (act == "get_status" || act == "ping") 0L
+                                else BlackBox.beginTrace("ws", r.ip, act, BlackBox.summarizeCommand(d), cidSeq)
+                                val res = CommandRouter.onCommand(ctx, act, d, tid)
                                 if (act == "launch") {
                                     val err = res.payload.optString("err", "")
                                     val ack = if (res.ok) "L1" else "L0 $err"
+                                    BlackBox.setTraceAck(tid, ack)
                                     synchronized(wl) { Ws.send(r.out, ack.toByteArray(), 1) }
                                 } else if (act in setOf(
                                         "open_app", "open_gallery", "play_video", "show_overlay", "hide_overlay",
@@ -541,9 +585,25 @@ class Api(private val ctx: Context) {
                                         "kiosk_resume", "kiosk_next", "kiosk_prev", "kiosk_play_item",
                                         "set_kiosk_config", "rescan_folders"
                                     )) {
-                                    synchronized(wl) { Ws.send(r.out, res.payload.put("type", "ack").toString().toByteArray(Charsets.UTF_8), 1) }
+                                    val outObj = res.payload.put("type", "ack").put("tid", tid)
+                                    if (cidSeq > 0L) outObj.put("_cid", cidSeq)
+                                    BlackBox.setTraceAck(tid, "ack ok=${res.ok}")
+                                    synchronized(wl) { Ws.send(r.out, outObj.toString().toByteArray(Charsets.UTF_8), 1) }
+                                } else if ((cidSeq > 0L || Cfg.deepTrace) && act !in setOf("move", "move_abs")) {
+                                    val st = DisplayController.state
+                                    val ackObj = JSONObject()
+                                        .put("type", "cmd_ack")
+                                        .put("_cid", cidSeq)
+                                        .put("tid", tid)
+                                        .put("action", act)
+                                        .put("display", st.displayId)
+                                        .put("mode", st.mode)
+                                        .put("backend", Input.lastInjectionBackend)
+                                    BlackBox.setTraceAck(tid, "cmd_ack(D${st.displayId})")
+                                    synchronized(wl) { Ws.send(r.out, ackObj.toString().toByteArray(Charsets.UTF_8), 1) }
                                 }
-                            } catch (_: Exception) {
+                            } catch (e: Exception) {
+                                BlackBox.record("W", "WS_JSON", "Malformed WS command", "ip" to r.ip, "err" to e.message, "raw" to t.take(120))
                             }
                         }
                     }
@@ -552,6 +612,9 @@ class Api(private val ctx: Context) {
         } finally {
             wsClients.remove(client)
             ServerService.wsClientsCount = wsClients.size
+            BlackBox.bump("ws.disconnect")
+            BlackBox.record("STATE", "WS", "Controller disconnected", "ip" to r.ip, "clients" to wsClients.size)
+            if (wsClients.isEmpty()) Input.releaseAll()
             ServerService.updateNotificationNow()
         }
     }

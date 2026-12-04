@@ -1303,10 +1303,12 @@ input[type=checkbox]{accent-color:var(--brand)}
       <label class="kv" style="cursor:pointer"><span>السماح بالتحكم بالماوس والشاشة</span><input type="checkbox" id="setAllowRemote"></label>
       <label class="kv" style="cursor:pointer"><span>السماح للأجهزة بحذف الملفات</span><input type="checkbox" id="setAllowDel"></label>
       <label class="kv" style="cursor:pointer"><span>السماح للأجهزة بتغيير أسمائها</span><input type="checkbox" id="setAllowRen"></label>
+      <label class="kv" style="cursor:pointer"><span>🔍 تتبع عميق لأوامر التحكم (Black Box)</span><input type="checkbox" id="setDeepTrace"></label>
       <div class="kv"><span>إحصائيات:</span><span id="statCounts" style="font-weight:700"></span></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn sm" onclick="reindexNow()">🔄 إعادة الفهرسة</button>
         <a class="btn sm" href="/api/export-chat" download="localdrop_chat.txt">⬇ تصدير المحادثة</a>
+        <a class="btn sm" href="/api/blackbox/download" download="localdrop_blackbox.txt" onclick="return downloadBlackBoxMerged(event)">📦 الصندوق الأسود</a>
       </div>
       <div class="srv-card" id="srvCard">
         <h4>🖥️ تشغيل LocalDrop على هذا الحاسوب</h4>
@@ -1570,8 +1572,18 @@ $('#gEnd').onclick=async()=>{
 $('#qrTarget').addEventListener('click',e=>{const b=e.target.closest('button[data-q]');if(!b)return;qrTarget=b.dataset.q;store.set('ld_qr_target',qrTarget);drawQr()});
 
 let isAndroidHost=false,hostSw=1920,hostSh=1080,dexPadOn=false,androidApps=[];
-const STUDIO_STATE={mode:'phone',display:0,width:1080,height:1920,quality:'medium',defaultInput:'mouse',root:false,setDisplayId:false,capture:'none',clients:0,error:''};
-let userChoseTouchMode=false;
+const STUDIO_STATE={mode:'phone',display:0,width:1080,height:1920,quality:'medium',defaultInput:'mouse',root:false,setDisplayId:false,capture:'none',clients:0,error:'',deepTrace:false};
+let userChoseTouchMode=false,bbCidSeq=0;
+const BB_WEB=[];
+function bbWebLog(kind,act,tr,info){
+  try{
+    let rect='?';
+    const el=typeof rdpViewEl==='function'?rdpViewEl():null;
+    if(el&&el.getBoundingClientRect){const rc=el.getBoundingClientRect();rect=Math.round(rc.width)+'x'+Math.round(rc.height)}
+    BB_WEB.push({t:new Date().toISOString().slice(11,23),kind,act:String(act||'?'),tr:String(tr||'?'),mode:(typeof remoteMode!=='undefined'?remoteMode:'?')+'/'+(typeof rdpTouchMode!=='undefined'?rdpTouchMode:'?')+(dexPadOn?'+pad':''),rect,info:String(info||'').slice(0,150)});
+    if(BB_WEB.length>60)BB_WEB.shift();
+  }catch(e){}
+}
 
 function updateStudioUI(p){
   if(p){
@@ -1589,6 +1601,7 @@ function updateStudioUI(p){
     if(p.capture_mode)STUDIO_STATE.capture=p.capture_mode;
     if(p.clients!==undefined)STUDIO_STATE.clients=p.clients;
     if(p.error!==undefined)STUDIO_STATE.error=p.error||'';
+    if(p.deep_trace!==undefined){STUDIO_STATE.deepTrace=!!p.deep_trace;if($('#setDeepTrace'))$('#setDeepTrace').checked=STUDIO_STATE.deepTrace}
   }
   const st=STUDIO_STATE;
   const label=(st.mode==='dex'?'🖥️ DeX':'📱 Phone')+' · D'+st.display+' ('+st.width+'×'+st.height+')';
@@ -2133,6 +2146,7 @@ $('#btnSettings').onclick=async()=>{
   $('#setAllowRen').checked=d.settings.allow_client_rename!=='0';
   showQrCode=d.settings.show_qr_code!=='0';
   $('#setShowQr').checked=showQrCode;$('#setShowQrLbl').textContent=showQrCode?'مفعّل':'معطّل';
+  if($('#setDeepTrace'))$('#setDeepTrace').checked=!!STUDIO_STATE.deepTrace;
   $('#statCounts').textContent=`${d.stats.devices} جهاز • ${d.stats.files} ملف • ${d.stats.messages} رسالة`;
   $('#settingsModal').classList.add('show');
   loadServerCard();
@@ -2201,6 +2215,27 @@ $('#srvStop').onclick=async()=>{
   document.body.innerHTML='<div style="font-family:sans-serif;text-align:center;padding:60px;color:#9fb3c8;background:#07111a;min-height:100vh">⏹ تم إيقاف LocalDrop.<br><br>لتشغيله: <b>start_localdrop.bat</b> أو <b>localdrop_control.bat</b></div>';
 };
 $('#setShowQr').onchange=function(){$('#setShowQrLbl').textContent=this.checked?'مفعّل':'معطّل'};
+if($('#setDeepTrace'))$('#setDeepTrace').onchange=async function(){
+  try{
+    const r=await api('/api/blackbox/trace',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:!!this.checked})});
+    const d=await r.json();
+    STUDIO_STATE.deepTrace=!!d.deep_trace;
+    toast(STUDIO_STATE.deepTrace?'🔍 تم تفعيل التتبع العميق للأوامر':'تم إيقاف التتبع العميق',2200);
+  }catch(e){toast('تعذّر تغيير وضع التتبع')}
+};
+window.downloadBlackBoxMerged=e=>{
+  if(e)e.preventDefault();
+  (async()=>{
+    if(BB_WEB.length){
+      try{await api('/api/blackbox/client',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({events:BB_WEB})})}catch(ex){}
+    }
+    const a=document.createElement('a');
+    a.href='/api/blackbox/download';
+    a.download='localdrop_blackbox.txt';
+    document.body.appendChild(a);a.click();a.remove();
+  })();
+  return false;
+};
 window.saveSettings=async()=>{
   const r=await api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({
@@ -2664,16 +2699,19 @@ function riConnect(){
             setRdpTouchMode(j.default_input==='touch'?'direct':'pointer',true);
           }
           if(j.type==='display'&&(j.display!==prevDisp||j.width!==prevW||j.height!==prevH)){
+            bbWebLog('in','display_switch','ws','to='+j.mode+':D'+j.display+'('+j.width+'x'+j.height+')');
             toast('Display switched automatically -> '+j.mode.toUpperCase()+' (Display '+j.display+' · '+j.width+'×'+j.height+')',2200);
             if(remoteOpen&&remoteMode==='rdp')setTimeout(restartRdpStream,280);
           }
         }else if(j.type==='error'||j.type==='screen_error'){
           STUDIO_STATE.error=j.error||'Error';updateStudioUI();
+          bbWebLog('in',j.type,'ws',STUDIO_STATE.error);
           toast('⚠️ '+STUDIO_STATE.error,3200);
         }else if(j.type==='network'&&j.url){
           toast('🌐 IP Changed: '+j.url,3200);
-        }else if(j.type==='ack'){
+        }else if(j.type==='ack'||j.type==='cmd_ack'){
           if(j.action==='get_status')updateStudioUI(j);
+          bbWebLog('in',j.type+':'+(j.action||'?'),'ws','cid='+(j._cid||0)+' tid='+(j.tid||0)+' d='+j.display+' bk='+(j.backend||'')+(j.err?' err='+j.err:''));
           if(j.ok===false&&j.err)toast('⚠️ '+j.err,2800);
         }
       }catch(e){}
@@ -2708,8 +2746,12 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&remoteOpe
 
 function sendRemoteInput(payload){
   if(payload.action!=='move')flushMoveNow();
-  if(RI.open&&RI.ws.readyState===1){RI.ws.send(JSON.stringify(payload));return}
-  httpQueue.push(payload);pumpHttp();
+  const isFastMove=(payload.action==='move'||payload.action==='move_abs');
+  const p=isFastMove?payload:Object.assign({},payload,{_cid:++bbCidSeq});
+  const viaWs=(RI.open&&RI.ws.readyState===1);
+  if(!isFastMove||STUDIO_STATE.deepTrace)bbWebLog('out',p.action,viaWs?'ws':'http',JSON.stringify(p));
+  if(viaWs){RI.ws.send(JSON.stringify(p));return}
+  httpQueue.push(p);pumpHttp();
 }
 async function pumpHttp(){
   if(httpBusy)return;httpBusy=true;
@@ -2722,8 +2764,9 @@ async function pumpHttp(){
       const ctrl=new AbortController();const tm=setTimeout(()=>ctrl.abort(),2500);
       const r=await api('/api/remote/input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p),signal:ctrl.signal});
       clearTimeout(tm);
-      if(r.status===403){toast('التحكم مقفل لهذا الجهاز');httpQueue.length=0;closeRemoteOverlay()}
-    }catch(e){}
+      if(r.status===403){bbWebLog('in','http_403','http',p.action);toast('التحكم مقفل لهذا الجهاز');httpQueue.length=0;closeRemoteOverlay()}
+      else{try{const d=await r.json();bbWebLog('in','http:'+(p.action||'?'),'http','ok='+d.ok+' tid='+(d.tid||0)+(d.error?' err='+d.error:''))}catch(ex){}}
+    }catch(e){bbWebLog('in','http_err','http',String(e))}
   }
   httpBusy=false;
 }

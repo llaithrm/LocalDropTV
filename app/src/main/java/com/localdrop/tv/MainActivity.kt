@@ -97,6 +97,7 @@ class MainActivity : Activity() {
         activeRef = java.lang.ref.WeakReference(this)
         StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().build())
         Cfg.init(this)
+        BlackBox.init(this)
         Store.init(this)
         Db.init(this)
         StudioDb.init(this)
@@ -117,10 +118,10 @@ class MainActivity : Activity() {
         buildShell()
         showTab(tab)
         if ((auto || Cfg.autoScreen) && !Screen.running && !Cfg.useRoot) startScreen()
-        if (!qrShownThisLaunch && (!Cfg.firstLaunchDone || Cfg.showQrOnLaunch)) {
+        if (!Cfg.firstLaunchDone) Cfg.firstLaunchDone = true
+        if (!qrShownThisLaunch && Cfg.showQrOnLaunch) {
             qrShownThisLaunch = true
-            Cfg.firstLaunchDone = true
-            Ui.main.postDelayed({ QrOverlayManager.showEverywhere(this) }, 350)
+            Ui.main.postDelayed({ showQrPopupDialog() }, 350)
         }
     }
 
@@ -225,7 +226,7 @@ class MainActivity : Activity() {
             .setPositiveButton("إغلاق") { d, _ -> d.dismiss() }
             .setNeutralButton("عرض على DeX") { _, _ ->
                 val ext = Util.externalDisplay(this)
-                if (ext != null) QrOverlayManager.showDexOverlay(this, ext.id)
+                if (ext != null) QrOverlayManager.launchQrActivityOnDisplay(this, ext.id)
                 else Ui.toast(this, "لا توجد شاشة DeX خارجية متصلة")
             }
             .create()
@@ -1283,34 +1284,31 @@ class MainActivity : Activity() {
 
     private fun startScreen() {
         if (Cfg.serverEnabled) ServerService.start(this, Intent(this, ServerService::class.java).setAction(ServerService.ACT_START))
-        if (Cfg.useRoot && RootBridge.alive && RootBridge.supportsSurfaceControl && !RootBridge.rootCaptureFailed) {
-            Screen.ensureStartedForActiveDisplay(this)
-            Ui.main.postDelayed({
-                if (!Screen.running) launchMediaProjectionPrompt()
-            }, 900)
-            if (auto) moveTaskToBack(true)
+        if (Cfg.useRoot && !RootBridge.rootCaptureFailed) {
+            if (RootBridge.alive && RootBridge.supportsSurfaceControl) {
+                Screen.ensureStartedForActiveDisplay(this)
+                if (auto) moveTaskToBack(true)
+                return
+            }
+            Thread({
+                val ok = RootBridge.startIfNeeded(false)
+                Ui.main.post {
+                    if (ok && RootBridge.supportsSurfaceControl && !RootBridge.rootCaptureFailed) {
+                        Screen.ensureStartedForActiveDisplay(this)
+                        if (auto) moveTaskToBack(true)
+                    } else if (!auto) {
+                        launchMediaProjectionPrompt()
+                    }
+                }
+            }, "root-screen-start").apply { isDaemon = true; start() }
             return
         }
         launchMediaProjectionPrompt()
     }
 
     private fun launchMediaProjectionPrompt() {
-        val st = DisplayController.state
-        val curDid = Util.currentDisplayId(this)
-        val wantDid = st.displayId
-        if (wantDid != curDid && Build.VERSION.SDK_INT >= 26) {
-            try {
-                val opts = ActivityOptions.makeBasic().setLaunchDisplayId(wantDid)
-                startActivity(
-                    Intent(this, ProjectionActivity::class.java)
-                        .putExtra(ProjectionActivity.EXTRA_DISPLAY, wantDid)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    opts.toBundle(),
-                )
-                return
-            } catch (_: Exception) {
-            }
-        }
+        // Always launch system MediaProjection consent inside MainActivity's own window/display
+        // (never onto DeX Display 1, which can freeze mouse/touch on Samsung Android 8/9 DeX).
         val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         try {
             @Suppress("DEPRECATION")
@@ -1359,6 +1357,55 @@ Samsung S8+ / One UI Keep-Alive Checklist:
             .setTitle("Keep Alive on Samsung One UI")
             .setMessage(msg)
             .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    private fun showBlackBoxDialog() {
+        val report = BlackBox.buildReportText(this)
+        val tv = Ui.text(this, report, 11.5f, Ui.TEXT).apply {
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            val p = Ui.dp(this@MainActivity, 10)
+            setPadding(p, p, p, p)
+        }
+        val sv = ScrollView(this).apply {
+            addView(tv, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val box = Ui.vbox(this)
+        box.addView(Ui.switchRow(this, "تتبع عميق للأوامر (Deep Trace)", "تسجيل كل حركة ماوس ورد النظام الفعلي على القرص", Cfg.deepTrace) {
+            Cfg.deepTrace = it
+            BlackBox.record("STATE", "BLACKBOX", "Deep trace toggled in App UI", "on" to it)
+        })
+        box.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 340)))
+
+        val row = Ui.hbox(this)
+        row.setPadding(0, Ui.dp(this, 8), 0, 0)
+        row.addView(Ui.weight(Ui.button(this, "💾 حفظ ملف", Ui.ACCENT) {
+            bg.execute {
+                val f = BlackBox.exportToDownloads(this)
+                Ui.toast(this, if (f != null) "تم الحفظ في:\n${f.name}" else "فشل الحفظ")
+            }
+        }))
+        row.addView(Ui.weight(Ui.button(this, "📤 مشاركة", Ui.CARD2) {
+            bg.execute {
+                val f = BlackBox.exportToDownloads(this)
+                if (f != null) Ui.main.post { FileOps.shareExternal(this, f, "text/plain") }
+                else Ui.toast(this, "فشل التصدير")
+            }
+        }))
+        row.addView(Ui.weight(Ui.button(this, "📋 نسخ", Ui.CARD2) {
+            FileOps.copyText(this, report)
+        }))
+        box.addView(row)
+
+        AlertDialog.Builder(this)
+            .setTitle("📦 الصندوق الأسود (Black Box)")
+            .setView(box)
+            .setPositiveButton("إغلاق", null)
+            .setNeutralButton("مسح السجل") { _, _ ->
+                BlackBox.clear()
+                Ui.toast(this, "تم مسح سجل الصندوق الأسود")
+            }
             .show()
     }
 
@@ -1456,7 +1503,7 @@ Samsung S8+ / One UI Keep-Alive Checklist:
         c2.addView(Ui.divider(this))
         c2.addView(Ui.switchRow(this, "Auto-Start Screen Capture", "Request capture consent automatically if non-root", Cfg.autoScreen) { Cfg.autoScreen = it })
         c2.addView(Ui.divider(this))
-        c2.addView(Ui.switchRow(this, "Show QR Code on Launch", "Open full-screen QR window when starting app", Cfg.showQrOnLaunch) { Cfg.showQrOnLaunch = it })
+        c2.addView(Ui.switchRow(this, "Show QR Code on Launch", "Open compact QR dialog popup when starting app", Cfg.showQrOnLaunch) { Cfg.showQrOnLaunch = it })
         c2.addView(Ui.divider(this))
         c2.addView(Ui.switchRow(this, "Keep Screen On", "Keep Phone/DeX display awake while Studio Server runs", Cfg.keepScreenOn) {
             Cfg.keepScreenOn = it
@@ -1601,6 +1648,9 @@ Samsung S8+ / One UI Keep-Alive Checklist:
             showSamsungOneUiTips()
         }))
         c4.addView(sysRow2)
+        c4.addView(Ui.full(Ui.button(this, "📦 الصندوق الأسود (تشخيص وتصدير)", Ui.ACCENT) {
+            showBlackBoxDialog()
+        }, 4))
         c4.addView(Ui.divider(this))
         c4.addView(Ui.text(this, "LocalDrop TV Studio ${Cfg.VERSION}  ·  ${Build.MODEL}  ·  Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})", 12f, Ui.MUTED))
 

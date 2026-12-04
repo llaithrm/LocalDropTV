@@ -81,20 +81,23 @@ object HostCursorOverlay {
             return
         }
         main.post {
+            // Never attach TYPE_APPLICATION_OVERLAY via createDisplayContext onto DeX/secondary displays:
+            // Android's InputDispatcher draws native hardware cursor for SOURCE_MOUSE on DeX, whereas
+            // raw createDisplayContext overlays on Android 8/9 DeX can stretch full-screen and lock mouse input.
+            if (displayId != Display.DEFAULT_DISPLAY) {
+                removeInternal()
+                return@post
+            }
             try {
-                if (attachedDisplayId != displayId || view == null || wm == null) {
+                if (attachedDisplayId != Display.DEFAULT_DISPLAY || view == null || wm == null) {
                     removeInternal()
-                    val dm = c.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-                    val d = dm.getDisplay(displayId) ?: dm.getDisplay(Display.DEFAULT_DISPLAY) ?: return@post
-                    val dctx = c.createDisplayContext(d)
-                    val wmgr = dctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                    val v = ArrowView(dctx)
+                    val wmgr = c.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                    val v = ArrowView(c)
                     val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                     else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_SYSTEM_OVERLAY
                     val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                     val params = WindowManager.LayoutParams(48, 48, type, flags, PixelFormat.TRANSLUCENT).apply {
                         gravity = Gravity.TOP or Gravity.START
                         x = pxX.toInt()
@@ -104,7 +107,7 @@ object HostCursorOverlay {
                     wm = wmgr
                     view = v
                     lp = params
-                    attachedDisplayId = d.displayId
+                    attachedDisplayId = Display.DEFAULT_DISPLAY
                 }
                 val v = view ?: return@post
                 val p = lp ?: return@post

@@ -55,12 +55,14 @@
         <activity
             android:name=".ProjectionActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|smallestScreenSize|uiMode"
+            android:excludeFromRecents="true"
             android:exported="false"
             android:theme="@android:style/Theme.Material.Dialog.NoActionBar" />
 
         <activity
             android:name=".QrActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|smallestScreenSize|uiMode"
+            android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTop"
             android:theme="@android:style/Theme.Material.Dialog.NoActionBar" />
@@ -71,6 +73,13 @@
             android:exported="false"
             android:launchMode="singleTop"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
+        <meta-data
+            android:name="com.samsung.android.dex.launchwidth"
+            android:value="960" />
+        <meta-data
+            android:name="com.samsung.android.dex.launchheight"
+            android:value="720" />
 
         <provider
             android:name=".LocalFileProvider"

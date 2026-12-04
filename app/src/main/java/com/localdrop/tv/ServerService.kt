@@ -110,6 +110,7 @@ class ServerService : Service() {
         inst = this
         serviceAlive = true
         Cfg.init(this)
+        BlackBox.init(this)
         Store.init(this)
         Db.init(this)
         StudioDb.init(this)
@@ -119,6 +120,7 @@ class ServerService : Service() {
         Input.init(this)
         QrOverlayManager.init(this)
         StudioOverlay.init(this)
+        BlackBox.record("STATE", "SERVICE", "ServerService created", "display" to DisplayController.state.displayId)
 
         DisplayController.addListener(displayCb)
         Input.onError = { err ->
@@ -149,6 +151,7 @@ class ServerService : Service() {
 
         when (intent?.action) {
             ACT_STOP -> {
+                BlackBox.record("STATE", "SERVICE", "Received ACT_STOP")
                 intentionalStop = true
                 WatchdogReceiver.cancel(this)
                 stopSelf()
@@ -289,6 +292,8 @@ class ServerService : Service() {
                 if (!Cfg.serverEnabled || intentionalStop) return@scheduleAtFixedRate
                 if (Cfg.watchdogEnabled && http?.running != true) {
                     Cfg.lastError = "Watchdog restarted stopped HTTP server"
+                    BlackBox.bump("watchdog.revive")
+                    BlackBox.record("W", "WATCHDOG", "HTTP server down — restarting inside ServerService")
                     startServerIfNeeded()
                 }
                 val ipNow = Util.ip()
@@ -345,6 +350,7 @@ class ServerService : Service() {
     }
 
     override fun onDestroy() {
+        BlackBox.record("STATE", "SERVICE", "ServerService onDestroy", "intentionalStop" to intentionalStop)
         serviceAlive = false
         if (inst === this) inst = null
         DisplayController.removeListener(displayCb)

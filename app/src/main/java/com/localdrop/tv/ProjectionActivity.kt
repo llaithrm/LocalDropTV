@@ -50,6 +50,11 @@ class ProjectionActivity : Activity() {
             })
         }
         setContentView(box)
+        try {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window.setLayout(Ui.dp(this, 320), android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+        } catch (_: Exception) {
+        }
 
         val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         try {

@@ -131,7 +131,7 @@ object Cfg {
 
     var firstLaunchDone: Boolean
         get() = p().getBoolean("first_launch_done", false)
-        set(v) = p().edit().putBoolean("first_launch_done", v).apply()
+        set(v) { p().edit().putBoolean("first_launch_done", v).commit() }
 
     var keepScreenOn: Boolean
         get() = p().getBoolean("keep_screen_on", true)
@@ -153,6 +153,11 @@ object Cfg {
     var notify: Boolean
         get() = p().getBoolean("notify", true)
         set(v) = p().edit().putBoolean("notify", v).apply()
+
+    /** Deep command trace mode: logs every pointer move & daemon ACK directly to BlackBox disk log. */
+    var deepTrace: Boolean
+        get() = p().getBoolean("blackbox_deep_trace", false)
+        set(v) = p().edit().putBoolean("blackbox_deep_trace", v).apply()
 
     /** Stream quality: 0 = Low, 1 = Medium, 2 = High. */
     var quality: Int

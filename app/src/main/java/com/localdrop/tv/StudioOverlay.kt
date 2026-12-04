@@ -38,10 +38,6 @@ object StudioOverlay {
     @Volatile var currentSubtitle = ""
         private set
 
-    private var wakeWm: WindowManager? = null
-    private var wakeView: View? = null
-    private var wakeDisplayId = -1
-
     fun init(ctx: Context) {
         appCtx = ctx.applicationContext
     }
@@ -58,6 +54,7 @@ object StudioOverlay {
         }
         lowerThirdVisible = true
         val did = DisplayController.state.displayId
+        BlackBox.record("I", "OVERLAY", "showLowerThird", "display" to did, "title" to currentTitle.take(40))
         if (!canOverlay(c)) {
             // If StudioStageActivity is open, update its in-app lower third; otherwise note permission gap
             if (!StudioStageActivity.updateLowerThird(currentTitle, currentSubtitle, true)) {
@@ -69,9 +66,13 @@ object StudioOverlay {
             try {
                 if (ltView == null || ltDisplayId != did) {
                     removeLowerThirdInternal()
-                    val dm = c.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-                    val d = dm.getDisplay(did) ?: dm.getDisplay(Display.DEFAULT_DISPLAY) ?: return@post
-                    val dctx = c.createDisplayContext(d)
+                    var resolvedDid = Display.DEFAULT_DISPLAY
+                    val dctx = if (did != Display.DEFAULT_DISPLAY) {
+                        val dm = c.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                        val d = dm.getDisplay(did) ?: dm.getDisplay(Display.DEFAULT_DISPLAY) ?: return@post
+                        resolvedDid = d.displayId
+                        c.createDisplayContext(d)
+                    } else c
                     val wm = dctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
                     val box = LinearLayout(dctx).apply {
@@ -103,7 +104,7 @@ object StudioOverlay {
                     else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_SYSTEM_OVERLAY
                     val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                     val lp = WindowManager.LayoutParams(
                         WindowManager.LayoutParams.WRAP_CONTENT,
                         WindowManager.LayoutParams.WRAP_CONTENT,
@@ -120,7 +121,7 @@ object StudioOverlay {
                     ltView = box
                     ltTitle = t
                     ltSub = s
-                    ltDisplayId = d.displayId
+                    ltDisplayId = resolvedDid
                 }
                 ltTitle?.text = currentTitle
                 ltTitle?.visibility = if (currentTitle.isEmpty()) View.GONE else View.VISIBLE
@@ -154,57 +155,14 @@ object StudioOverlay {
 
     fun onDisplayChanged() {
         if (lowerThirdVisible) showLowerThird(currentTitle, currentSubtitle)
-        syncKeepScreenOn()
     }
 
+    /**
+     * Keep-screen-on is enforced via WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON inside
+     * active app windows and ServerService WakeLock — never via an invisible global
+     * TYPE_APPLICATION_OVERLAY window (which triggers full-screen overlay locks on Android 8/9 DeX).
+     */
     fun syncKeepScreenOn() {
-        val c = appCtx ?: return
-        if (!Cfg.keepScreenOn || !Cfg.serverEnabled) {
-            main.post { removeWakeInternal() }
-            return
-        }
-        if (!canOverlay(c)) return
-        val did = DisplayController.state.displayId
-        main.post {
-            try {
-                if (wakeView != null && wakeDisplayId == did) return@post
-                removeWakeInternal()
-                val dm = c.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-                val d = dm.getDisplay(did) ?: dm.getDisplay(Display.DEFAULT_DISPLAY) ?: return@post
-                val dctx = c.createDisplayContext(d)
-                val wm = dctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                val v = View(dctx)
-                val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_SYSTEM_OVERLAY
-                val lp = WindowManager.LayoutParams(
-                    1,
-                    1,
-                    type,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                        WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
-                    PixelFormat.TRANSLUCENT,
-                ).apply {
-                    gravity = Gravity.TOP or Gravity.START
-                }
-                wm.addView(v, lp)
-                wakeWm = wm
-                wakeView = v
-                wakeDisplayId = d.displayId
-            } catch (_: Exception) {
-                removeWakeInternal()
-            }
-        }
-    }
-
-    private fun removeWakeInternal() {
-        val v = wakeView
-        val w = wakeWm
-        wakeView = null
-        wakeWm = null
-        wakeDisplayId = -1
-        if (v != null && w != null) {
-            try { w.removeViewImmediate(v) } catch (_: Exception) {}
-        }
+        // Intentional no-op for global overlay safety.
     }
 }

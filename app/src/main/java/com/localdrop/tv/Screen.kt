@@ -122,25 +122,16 @@ object Screen {
             return
         }
         if (mp != null && captureDisplayId != st.displayId) {
-            switching = true
-            lastError = "Display changed to ${st.displayId}; requesting projection on Display ${st.displayId}"
-            Cfg.lastError = ""
+            // Never auto-launch MediaProjectionPermissionActivity onto DeX on display change:
+            // Samsung Android 8/9 DeX locks mouse & touch behind system projection consent dialogs.
+            // Cleanly stop stale projection and let the user tap Start Screen manually on the phone if non-root.
+            stopProjectionOnly()
+            switching = false
+            lastError = "Display changed to ${st.displayId}; tap Start Screen on phone if non-root"
+            BlackBox.bump("screen.mp_stop")
+            BlackBox.record("STATE", "SCREEN", "Stopped MediaProjection on display change", "newDisplay" to st.displayId)
             onRevokedOrNeedsRegrant?.invoke(st.displayId)
-            val c = appCtx
-            if (c != null) {
-                try {
-                    val i = Intent(c, ProjectionActivity::class.java)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        .putExtra(ProjectionActivity.EXTRA_DISPLAY, st.displayId)
-                    if (android.os.Build.VERSION.SDK_INT >= 26 && st.displayId != Display.DEFAULT_DISPLAY) {
-                        val opts = android.app.ActivityOptions.makeBasic().setLaunchDisplayId(st.displayId).toBundle()
-                        c.startActivity(i, opts)
-                    } else {
-                        c.startActivity(i)
-                    }
-                } catch (_: Exception) {
-                }
-            }
+            onStatusChanged?.invoke()
         }
     }
 
@@ -175,6 +166,8 @@ object Screen {
         mode = "root_surface_control"
         running = true
         rootReaderRunning = true
+        BlackBox.bump("screen.root_start")
+        BlackBox.record("STATE", "SCREEN", "Starting Root SurfaceControl capture", "display" to st.displayId, "size" to "${st.width}x${st.height}", "port" to port)
 
         thread(isDaemon = true, name = "screen-root-reader") {
             try {
@@ -260,6 +253,8 @@ object Screen {
         lastError = ""
         mode = "media_projection"
         wantW = Cfg.streamMaxW()
+        BlackBox.bump("screen.mp_start")
+        BlackBox.record("STATE", "SCREEN", "Started MediaProjection capture", "display" to displayId)
         p.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
                 h.post {
@@ -273,6 +268,8 @@ object Screen {
                         revoked = true
                         lastError = "MediaProjection stopped or revoked"
                         Cfg.lastError = lastError
+                        BlackBox.bump("screen.mp_stop")
+                        BlackBox.record("W", "SCREEN", "MediaProjection stopped/revoked")
                         onStatusChanged?.invoke()
                         onRevokedOrNeedsRegrant?.invoke(DisplayController.state.displayId)
                     }

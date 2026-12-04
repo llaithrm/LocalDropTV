@@ -110,29 +110,65 @@ object RootBridge {
                                 if (!alive) {
                                     lastError = if (err.isNotEmpty()) err else "uid=$uid (root denied)"
                                     Cfg.lastError = lastError
+                                    BlackBox.record("E", "ROOT", "RootDaemon denied/failed ready", "uid" to uid, "err" to lastError)
                                 } else {
                                     lastError = err
-                                val cp = capPort
-                                if (cp > 0 && !rootCaptureFailed) onCaptureReady?.invoke(cp)
+                                    BlackBox.record("STATE", "ROOT", "RootDaemon ready", "uid" to uid, "setDisplayId" to supportsDisplayId, "surfaceControl" to supportsSurfaceControl, "capPort" to capPort, "err" to err)
+                                    val cp = capPort
+                                    if (cp > 0 && !rootCaptureFailed) onCaptureReady?.invoke(cp)
                                 }
                                 readyLatch.countDown()
                             }
                             "cap_ok" -> {
                                 // Only clear failure state; NEVER re-invoke onCaptureReady (would tear down active socket!)
                                 rootCaptureFailed = false
+                                BlackBox.record("STATE", "ROOT_CAP", "SurfaceControl capture ok", "display" to d.optInt("display"), "rw" to d.optInt("rw"), "rh" to d.optInt("rh"), "ls" to d.optInt("layerStack"))
                             }
                             "cap_err" -> {
                                 rootCaptureFailed = true
                                 val err = d.optString("err", "surface_control_failed")
                                 lastError = "Root capture: $err"
                                 Cfg.lastError = lastError
+                                BlackBox.record("E", "ROOT_CAP", "SurfaceControl failed", "err" to err)
                                 onCaptureError?.invoke(err)
+                            }
+                            "pointer_wd" -> {
+                                BlackBox.bump("root.watchdog_cancel")
+                                BlackBox.record("W", "ROOT_WD", "RootDaemon auto-cancelled stuck pointer", "touch" to d.optBoolean("touch"), "mouse" to d.optBoolean("mouse"))
+                            }
+                            "inj_ack" -> {
+                                val tid = d.optLong("id", 0L)
+                                val ok = d.optBoolean("ok", true)
+                                val err = d.optString("err", "")
+                                val cmd = d.optString("cmd", "?")
+                                val sub = d.optString("sub", "")
+                                val did = d.optInt("did", 0)
+                                val ix = d.optInt("x", 0)
+                                val iy = d.optInt("y", 0)
+                                val us = d.optLong("us", 0L)
+                                if (!ok) {
+                                    lastError = "Root inject: $err"
+                                    Cfg.lastError = lastError
+                                    BlackBox.bump("root.inject_fail")
+                                    BlackBox.record("W", "ROOT_INJ", "Injection failed", "cmd" to "$cmd/$sub", "did" to did, "err" to err)
+                                    onInjectionError?.invoke(lastError)
+                                }
+                                if (tid > 0L) {
+                                    val msg = if (ok) {
+                                        "RootDaemon InputManager($cmd/$sub, D$did @$ix,$iy, dev=-1, ${us}us) -> true"
+                                    } else {
+                                        "RootDaemon InputManager($cmd/$sub, D$did @$ix,$iy, ${us}us) REJECTED -> $err"
+                                    }
+                                    BlackBox.finishTrace(tid, if (ok) "ok" else "failed", msg)
+                                }
                             }
                             else -> {
                                 if (d.has("ok") && !d.optBoolean("ok", true)) {
                                     val err = d.optString("err", "inject_failed")
                                     lastError = "Root inject: $err"
                                     Cfg.lastError = lastError
+                                    BlackBox.bump("root.inject_fail")
+                                    BlackBox.record("W", "ROOT_INJ", "Injection failed", "err" to err)
                                     onInjectionError?.invoke(lastError)
                                 }
                             }
@@ -212,32 +248,38 @@ object RootBridge {
         }
     }
 
-    fun sendTouch(phase: String, x: Float, y: Float, displayId: Int): Boolean {
-        return send(JSONObject()
+    fun sendTouch(phase: String, x: Float, y: Float, displayId: Int, tid: Long = 0L): Boolean {
+        val obj = JSONObject()
             .put("cmd", "touch")
             .put("phase", phase)
             .put("x", x.toDouble())
             .put("y", y.toDouble())
-            .put("display", displayId))
+            .put("display", displayId)
+        if (tid > 0L) obj.put("id", tid)
+        return send(obj)
     }
 
-    fun sendMouse(type: String, x: Float, y: Float, displayId: Int, vscroll: Float = 0f, hscroll: Float = 0f): Boolean {
-        return send(JSONObject()
+    fun sendMouse(type: String, x: Float, y: Float, displayId: Int, vscroll: Float = 0f, hscroll: Float = 0f, tid: Long = 0L): Boolean {
+        val obj = JSONObject()
             .put("cmd", "mouse")
             .put("type", type)
             .put("x", x.toDouble())
             .put("y", y.toDouble())
             .put("display", displayId)
             .put("vscroll", vscroll.toDouble())
-            .put("hscroll", hscroll.toDouble()))
+            .put("hscroll", hscroll.toDouble())
+        if (tid > 0L) obj.put("id", tid)
+        return send(obj)
     }
 
-    fun sendKey(keyCode: Int, meta: Int, displayId: Int): Boolean {
-        return send(JSONObject()
+    fun sendKey(keyCode: Int, meta: Int, displayId: Int, tid: Long = 0L): Boolean {
+        val obj = JSONObject()
             .put("cmd", "key")
             .put("code", keyCode)
             .put("meta", meta)
-            .put("display", displayId))
+            .put("display", displayId)
+        if (tid > 0L) obj.put("id", tid)
+        return send(obj)
     }
 
     fun startCapture(displayId: Int, rw: Int, rh: Int, layerStack: Int, maxW: Int, fps: Int, jpegQ: Int): Boolean {
@@ -253,4 +295,6 @@ object RootBridge {
     }
 
     fun stopCapture(): Boolean = send(JSONObject().put("cmd", "cap_stop"))
+
+    fun cancelAll(): Boolean = send(JSONObject().put("cmd", "cancel"))
 }

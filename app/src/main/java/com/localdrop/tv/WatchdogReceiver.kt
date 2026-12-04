@@ -58,13 +58,17 @@ class WatchdogReceiver : BroadcastReceiver() {
 
     override fun onReceive(ctx: Context, intent: Intent?) {
         Cfg.init(ctx)
+        BlackBox.init(ctx)
         if (!Cfg.serverEnabled || !Cfg.watchdogEnabled) return
         val httpRunning = ServerService.http?.running == true
         if (!ServerService.serviceAlive || !httpRunning) {
+            BlackBox.bump("watchdog.revive")
+            BlackBox.record("W", "WATCHDOG", "Alarm Watchdog restarting ServerService", "serviceAlive" to ServerService.serviceAlive, "httpRunning" to httpRunning)
             try {
                 ServerService.start(ctx, Intent(ctx, ServerService::class.java).setAction(ServerService.ACT_START))
             } catch (e: Exception) {
                 Cfg.lastError = "Watchdog restart failed: ${e.message}"
+                BlackBox.record("E", "WATCHDOG", "Alarm restart failed", "err" to e.message)
             }
         }
         scheduleNext(ctx, 15_000L)

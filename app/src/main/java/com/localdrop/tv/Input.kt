@@ -65,19 +65,47 @@ object Input {
 
     fun onDisplayChanged(st: DisplayController.State) {
         exec.execute {
+            releaseAllInternal()
             cursorX = (cx * (st.width - 1).coerceAtLeast(1)).coerceIn(0f, (st.width - 1).coerceAtLeast(0).toFloat())
             cursorY = (cy * (st.height - 1).coerceAtLeast(1)).coerceIn(0f, (st.height - 1).coerceAtLeast(0).toFloat())
             HostCursorOverlay.hide()
         }
     }
 
+    fun releaseAll() {
+        exec.execute { releaseAllInternal() }
+    }
+
+    private fun releaseAllInternal() {
+        val hadActive = dragging || fingers.isNotEmpty() || rootTouchId != null
+        dragJob?.cancel(false)
+        dragJob = null
+        dragging = false
+        dragLive = false
+        dragPts.clear()
+        touchJob?.cancel(false)
+        touchJob = null
+        fingers.clear()
+        liveId = null
+        multi = false
+        rootTouchId = null
+        svc()?.abortActiveGestures()
+        if (RootBridge.alive) RootBridge.cancelAll()
+        if (hadActive) BlackBox.record("W", "INPUT", "releaseAll forced pointer release")
+    }
+
     private fun svc(): InputService? = InputService.inst
     private fun now(): Long = SystemClock.uptimeMillis()
+
+    private var activeTid = 0L
 
     private fun recordError(msg: String) {
         lastInjectionError = msg
         InputService.lastError = msg
         Cfg.lastError = msg
+        val st = activeState()
+        BlackBox.record("W", "INPUT", msg, "display" to st.displayId, "backend" to lastInjectionBackend)
+        if (activeTid > 0L) BlackBox.finishTrace(activeTid, "failed", msg, lastInjectionBackend)
         onError?.invoke(msg)
     }
 
@@ -85,20 +113,31 @@ object Input {
         if (lastInjectionError.isNotEmpty()) lastInjectionError = ""
     }
 
-    fun handle(d: JSONObject) {
+    fun handle(d: JSONObject, tid: Long = 0L) {
         received++
         exec.execute {
+            activeTid = tid
             try {
                 dispatch(d)
             } catch (e: Exception) {
                 recordError(e.toString())
+            } finally {
+                activeTid = 0L
             }
         }
     }
 
-    fun moveRel(dx: Double, dy: Double) {
+    fun moveRel(dx: Double, dy: Double, tid: Long = 0L) {
         received++
-        exec.execute { doMove(dx, dy) }
+        BlackBox.bump("input.mouse_move")
+        exec.execute {
+            activeTid = tid
+            try {
+                doMove(dx, dy)
+            } finally {
+                activeTid = 0L
+            }
+        }
     }
 
     private fun shouldUseRootForDisplay(did: Int): Boolean {
@@ -109,9 +148,9 @@ object Input {
     }
 
     /** Injects via RootBridge (non-blocking — never forks su on input thread). */
-    private fun rootInjectMouse(type: String, x: Float, y: Float, did: Int, vs: Float = 0f, hs: Float = 0f): Boolean {
+    private fun rootInjectMouse(type: String, x: Float, y: Float, did: Int, vs: Float = 0f, hs: Float = 0f, tid: Long = 0L): Boolean {
         if (!shouldUseRootForDisplay(did)) return false
-        if (RootBridge.sendMouse(type, x, y, did, vs, hs)) {
+        if (RootBridge.sendMouse(type, x, y, did, vs, hs, tid)) {
             lastInjectionBackend = "root_input_manager(d=$did)"
             clearError()
             return true
@@ -119,9 +158,9 @@ object Input {
         return false
     }
 
-    private fun rootInjectTouch(phase: String, x: Float, y: Float, did: Int): Boolean {
+    private fun rootInjectTouch(phase: String, x: Float, y: Float, did: Int, tid: Long = 0L): Boolean {
         if (!shouldUseRootForDisplay(did)) return false
-        if (RootBridge.sendTouch(phase, x, y, did)) {
+        if (RootBridge.sendTouch(phase, x, y, did, tid)) {
             lastInjectionBackend = "root_input_manager(d=$did)"
             clearError()
             return true
@@ -148,51 +187,74 @@ object Input {
         val px = nx.coerceIn(0f, 1f) * (st.width - 1).coerceAtLeast(1)
         val py = ny.coerceIn(0f, 1f) * (st.height - 1).coerceAtLeast(1)
         updateNormalizedCursor(px, py, st)
+        val tid = activeTid
+        val passTid = if (Cfg.deepTrace) tid else 0L
+        val dispLbl = "${st.mode}:D${st.displayId}(${st.width}x${st.height})"
+        val xyLbl = "(${cursorX.toInt()},${cursorY.toInt()})"
         if (dragging) {
-            if (rootInjectMouse("move", cursorX, cursorY, st.displayId)) {
+            if (rootInjectMouse("move", cursorX, cursorY, st.displayId, 0f, 0f, passTid)) {
+                BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "root_im(D${st.displayId})", if (passTid > 0L) "dispatched" else "ok", if (passTid == 0L) "Root hover drag" else "")
                 HostCursorOverlay.show(st.displayId, cursorX, cursorY, true)
                 return
             }
             val p = floatArrayOf(cursorX, cursorY)
             if (dragLive) svc()?.liveAdd(p) else dragPts.add(p)
+            BlackBox.finishTrace(tid, "ok", "Accessibility abs drag queued", "accessibility(D${st.displayId})")
         } else if (!Cfg.dexPadMode) {
-            if (rootInjectMouse("hover", cursorX, cursorY, st.displayId)) {
+            if (rootInjectMouse("hover", cursorX, cursorY, st.displayId, 0f, 0f, passTid)) {
+                BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "root_im(D${st.displayId})", if (passTid > 0L) "dispatched" else "ok", if (passTid == 0L) "Root HOVER_MOVE" else "")
                 HostCursorOverlay.show(st.displayId, cursorX, cursorY, false)
                 return
             }
             if (st.displayId == Display.DEFAULT_DISPLAY || Build.VERSION.SDK_INT >= 30) {
                 HostCursorOverlay.show(st.displayId, cursorX, cursorY, false)
+                BlackBox.finishTrace(tid, "ok", "Software cursor overlay updated (no mouse hover injection)", "cursor_overlay(D${st.displayId})")
+            } else {
+                BlackBox.finishTrace(tid, "dropped", "DeX D${st.displayId} hover skipped (no Root setDisplayId)", "none")
             }
         }
     }
 
     private fun doMove(dx: Double, dy: Double) {
         if (!dx.isFinite() || !dy.isFinite()) return
+        val tid = activeTid
+        val st = activeState()
+        val dispLbl = "${st.mode}:D${st.displayId}(${st.width}x${st.height})"
         if (Cfg.dexPadMode) {
             svc()?.padMove(dx.toFloat(), dy.toFloat())
             lastInjectionBackend = "dex_pad"
+            BlackBox.updateTraceRouting(tid, dispLbl, "dxy(${dx.toInt()},${dy.toInt()})", "dex_pad", "ok", "Relayed via DeX Touchpad on D0")
             return
         }
-        val st = activeState()
         val nextX = (cursorX + dx.toFloat()).coerceIn(0f, (st.width - 1).coerceAtLeast(0).toFloat())
         val nextY = (cursorY + dy.toFloat()).coerceIn(0f, (st.height - 1).coerceAtLeast(0).toFloat())
         updateNormalizedCursor(nextX, nextY, st)
+        val xyLbl = "(${cursorX.toInt()},${cursorY.toInt()})"
+        val passTid = if (Cfg.deepTrace) tid else 0L
 
         if (dragging) {
-            if (rootInjectMouse("move", cursorX, cursorY, st.displayId)) {
+            if (rootInjectMouse("move", cursorX, cursorY, st.displayId, 0f, 0f, passTid)) {
+                BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "root_im(D${st.displayId})", if (passTid > 0L) "dispatched" else "ok", if (passTid == 0L) "Root MOVE drag" else "")
                 HostCursorOverlay.show(st.displayId, cursorX, cursorY, true)
                 return
             }
             val p = floatArrayOf(cursorX, cursorY)
             if (dragLive) svc()?.liveAdd(p) else dragPts.add(p)
+            BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "accessibility(D${st.displayId})", "ok", "Buffered/Live accessibility drag point")
             return
         }
 
-        if (rootInjectMouse("hover", cursorX, cursorY, st.displayId)) {
+        if (rootInjectMouse("hover", cursorX, cursorY, st.displayId, 0f, 0f, passTid)) {
+            BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "root_im(D${st.displayId})", if (passTid > 0L) "dispatched" else "ok", if (passTid == 0L) "Root HOVER_MOVE" else "")
             HostCursorOverlay.show(st.displayId, cursorX, cursorY, false)
             return
         }
         HostCursorOverlay.show(st.displayId, cursorX, cursorY, false)
+        if (st.displayId != Display.DEFAULT_DISPLAY && !RootBridge.alive) {
+            BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "cursor_only", "dropped", "DeX D${st.displayId} pointer move has no RootDaemon")
+        } else {
+            BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "cursor_overlay(D0)", "ok", "Software cursor moved on Phone D0 (click uses Accessibility tap)")
+        }
     }
 
     // ---------------------------------------------------------------- mouse buttons
@@ -200,18 +262,38 @@ object Input {
     private var dragLive = false
     private val dragPts = ArrayList<FloatArray>()
     private var dragT0 = 0L
+    private var dragJob: ScheduledFuture<*>? = null
 
     private fun click(button: String, double: Boolean) {
+        BlackBox.bump("input.mouse_click")
         val st = activeState()
+        val tid = activeTid
+        val dispLbl = "${st.mode}:D${st.displayId}(${st.width}x${st.height})"
+        val xyLbl = "(${cursorX.toInt()},${cursorY.toInt()})"
         if (Cfg.dexPadMode) {
-            svc()?.padClick(button)
+            val s = svc()
+            if (s == null) {
+                BlackBox.finishTrace(tid, "dropped", "dex_pad requires AccessibilityService on D0", "dex_pad")
+                return
+            }
+            s.padClick(button)
+            BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "dex_pad", "ok", "DeX Touchpad click($button) dispatched on D0")
+            BlackBox.finishTrace(tid, "ok", "DeX Touchpad click($button) -> D0", "dex_pad")
             return
         }
         HostCursorOverlay.show(st.displayId, cursorX, cursorY, true)
 
         if (button == "middle") {
-            if (rootInjectKey(KeyEvent.KEYCODE_BACK, 0, st.displayId)) return
-            svc()?.global(AccessibilityService.GLOBAL_ACTION_BACK)
+            if (rootInjectKey(KeyEvent.KEYCODE_BACK, 0, st.displayId, tid)) {
+                BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "root_key(D${st.displayId})", "dispatched")
+                return
+            }
+            val s = svc()
+            if (s == null) {
+                BlackBox.finishTrace(tid, "dropped", "Middle click (BACK) dropped: no Root/Accessibility", "none")
+                return
+            }
+            s.global(AccessibilityService.GLOBAL_ACTION_BACK, tid)
             return
         }
 
@@ -219,7 +301,8 @@ object Input {
             "right" -> "rclick"
             else -> "click"
         }
-        if (rootInjectMouse(kind, cursorX, cursorY, st.displayId)) {
+        if (rootInjectMouse(kind, cursorX, cursorY, st.displayId, 0f, 0f, tid)) {
+            BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "root_im(D${st.displayId})", "dispatched")
             if (double && kind == "click") {
                 Thread.sleep(60)
                 rootInjectMouse("click", cursorX, cursorY, st.displayId)
@@ -234,28 +317,38 @@ object Input {
             return
         }
         lastInjectionBackend = "accessibility(d=${st.displayId})"
+        BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "acc_gesture(D${st.displayId})", "dispatched")
         val p = floatArrayOf(cursorX, cursorY)
         when (button) {
-            "right" -> s.gesture(listOf(InputService.Stroke(listOf(p), 0, 650)))
+            "right" -> s.gesture(listOf(InputService.Stroke(listOf(p), 0, 650)), tid)
             else -> if (double) {
-                s.gesture(listOf(InputService.Stroke(listOf(p), 0, 40), InputService.Stroke(listOf(p), 120, 40)))
+                s.gesture(listOf(InputService.Stroke(listOf(p), 0, 40), InputService.Stroke(listOf(p), 120, 40)), tid)
             } else {
-                s.gesture(listOf(InputService.Stroke(listOf(p), 0, 50)))
+                s.gesture(listOf(InputService.Stroke(listOf(p), 0, 50)), tid)
             }
         }
     }
 
     private fun down() {
         val st = activeState()
+        val tid = activeTid
+        val dispLbl = "${st.mode}:D${st.displayId}(${st.width}x${st.height})"
+        val xyLbl = "(${cursorX.toInt()},${cursorY.toInt()})"
         if (Cfg.dexPadMode) {
             dragging = true
+            dragJob?.cancel(false)
+            dragJob = exec.schedule({ if (dragging) up() }, 2000, TimeUnit.MILLISECONDS)
             svc()?.padDrag(true)
+            BlackBox.finishTrace(tid, "ok", "DeX Touchpad drag down started", "dex_pad")
             return
         }
         dragging = true
         dragT0 = now()
         dragPts.clear()
-        if (rootInjectMouse("down", cursorX, cursorY, st.displayId)) {
+        dragJob?.cancel(false)
+        dragJob = exec.schedule({ if (dragging) up() }, 2200, TimeUnit.MILLISECONDS)
+        if (rootInjectMouse("down", cursorX, cursorY, st.displayId, 0f, 0f, tid)) {
+            BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "root_im(D${st.displayId})", "dispatched")
             HostCursorOverlay.show(st.displayId, cursorX, cursorY, true)
             return
         }
@@ -266,37 +359,55 @@ object Input {
         val p = floatArrayOf(cursorX, cursorY)
         dragLive = s.liveUsable()
         if (dragLive) s.liveBegin(p) else dragPts.add(p)
+        BlackBox.finishTrace(tid, "ok", "Accessibility mouse down (live=$dragLive)", "accessibility(D${st.displayId})")
     }
 
     private fun up() {
-        if (!dragging) return
-        dragging = false
-        val st = activeState()
-        if (Cfg.dexPadMode) {
-            svc()?.padDrag(false)
+        dragJob?.cancel(false)
+        dragJob = null
+        val tid = activeTid
+        if (!dragging) {
+            BlackBox.finishTrace(tid, "dropped", "Ignored mouse up (not dragging)")
             return
         }
-        if (rootInjectMouse("up", cursorX, cursorY, st.displayId)) {
+        dragging = false
+        val st = activeState()
+        val dispLbl = "${st.mode}:D${st.displayId}(${st.width}x${st.height})"
+        val xyLbl = "(${cursorX.toInt()},${cursorY.toInt()})"
+        if (Cfg.dexPadMode) {
+            svc()?.padDrag(false)
+            BlackBox.finishTrace(tid, "ok", "DeX Touchpad drag up released", "dex_pad")
+            return
+        }
+        if (rootInjectMouse("up", cursorX, cursorY, st.displayId, 0f, 0f, tid)) {
+            BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "root_im(D${st.displayId})", "dispatched")
             HostCursorOverlay.show(st.displayId, cursorX, cursorY, false)
             return
         }
-        val s = svc() ?: return
+        val s = svc() ?: run {
+            BlackBox.finishTrace(tid, "dropped", "Mouse up dropped (no Root/Accessibility)", "none")
+            return
+        }
         if (dragLive) {
             s.liveEnd(floatArrayOf(cursorX, cursorY))
+            BlackBox.finishTrace(tid, "ok", "Accessibility live drag ended", "acc_live(D${st.displayId})")
             return
         }
         val pts = ArrayList(dragPts)
         dragPts.clear()
-        if (pts.isEmpty()) return
+        if (pts.isEmpty()) {
+            BlackBox.finishTrace(tid, "dropped", "Empty drag points buffer", "accessibility")
+            return
+        }
         val held = now() - dragT0
         val first = pts[0]
         val last = pts[pts.size - 1]
         val moved = Math.hypot((last[0] - first[0]).toDouble(), (last[1] - first[1]).toDouble())
         if (moved < 8) {
-            s.gesture(listOf(InputService.Stroke(listOf(first), 0, if (held > 450) held.coerceAtMost(3000) else 50)))
+            s.gesture(listOf(InputService.Stroke(listOf(first), 0, if (held > 450) held.coerceAtMost(3000) else 50)), tid)
             return
         }
-        s.gesture(listOf(InputService.Stroke(thin(pts, 80), 0, held.coerceIn(120, 10_000))))
+        s.gesture(listOf(InputService.Stroke(thin(pts, 80), 0, held.coerceIn(120, 10_000))), tid)
     }
 
     private fun thin(pts: List<FloatArray>, max: Int): List<FloatArray> {
@@ -364,6 +475,8 @@ object Input {
 
     // ---------------------------------------------------------------- touch (explicit X,Y + multi-touch pts)
     private fun handleDirectTouch(d: JSONObject) {
+        BlackBox.bump("input.touch")
+        val tid = activeTid
         val st = activeState()
         val hasNorm = d.has("nx") && d.has("ny")
         val target: FloatArray = if (hasNorm) {
@@ -377,23 +490,41 @@ object Input {
             DisplayController.mapCoordinates(d.optDouble("x", 0.0), d.optDouble("y", 0.0), cw, ch)
         }
         val phase = d.optString("phase", "tap")
+        val dispLbl = "${st.mode}:D${st.displayId}(${st.width}x${st.height})"
+        val xyLbl = "(${target[0].toInt()},${target[1].toInt()})"
         updateNormalizedCursor(target[0], target[1], st)
         HostCursorOverlay.hide()
 
-        if (rootInjectTouch(phase, target[0], target[1], st.displayId)) return
+        if (rootInjectTouch(phase, target[0], target[1], st.displayId, tid)) {
+            BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "root_im(D${st.displayId})", "dispatched")
+            return
+        }
 
         if (st.displayId != Display.DEFAULT_DISPLAY && Build.VERSION.SDK_INT < 30) {
             recordError("Touch on DeX Display ${st.displayId} failed: ${RootBridge.lastError}")
             return
         }
-        val s = svc() ?: return
+        val s = svc() ?: run {
+            recordError("Touch failed on D${st.displayId}: AccessibilityService & Root unavailable")
+            return
+        }
         lastInjectionBackend = "accessibility(d=${st.displayId})"
+        BlackBox.updateTraceRouting(tid, dispLbl, xyLbl, "accessibility(D${st.displayId})", "dispatched")
         when (phase) {
-            "down" -> if (s.liveUsable()) s.liveBegin(target) else s.gesture(listOf(InputService.Stroke(listOf(target), 0, 50)))
-            "move" -> if (s.liveUsable()) s.liveAdd(target)
-            "up" -> if (s.liveUsable()) s.liveEnd(target)
-            "long" -> s.gesture(listOf(InputService.Stroke(listOf(target), 0, 650)))
-            else -> s.gesture(listOf(InputService.Stroke(listOf(target), 0, 50)))
+            "down" -> if (s.liveUsable()) {
+                s.liveBegin(target)
+                BlackBox.finishTrace(tid, "ok", "Accessibility Live down", "acc_live(D${st.displayId})")
+            } else s.gesture(listOf(InputService.Stroke(listOf(target), 0, 50)), tid)
+            "move" -> {
+                if (s.liveUsable()) s.liveAdd(target)
+                BlackBox.finishTrace(tid, "ok", "Accessibility Live move", "acc_live(D${st.displayId})")
+            }
+            "up" -> {
+                if (s.liveUsable()) s.liveEnd(target)
+                BlackBox.finishTrace(tid, "ok", "Accessibility Live up", "acc_live(D${st.displayId})")
+            }
+            "long" -> s.gesture(listOf(InputService.Stroke(listOf(target), 0, 650)), tid)
+            else -> s.gesture(listOf(InputService.Stroke(listOf(target), 0, 50)), tid)
         }
     }
 
@@ -533,16 +664,20 @@ object Input {
     }
 
     // ---------------------------------------------------------------- global actions & keys
-    private fun rootInjectKey(code: Int, meta: Int, did: Int): Boolean {
-        return Cfg.useRoot && RootBridge.alive && RootBridge.sendKey(code, meta, did)
+    private fun rootInjectKey(code: Int, meta: Int, did: Int, tid: Long = 0L): Boolean {
+        return Cfg.useRoot && RootBridge.alive && RootBridge.sendKey(code, meta, did, tid)
     }
 
     fun globalByName(what: String): Boolean {
         val did = activeState().displayId
-        if (what == "back" && rootInjectKey(KeyEvent.KEYCODE_BACK, 0, did)) return true
-        if (what == "home" && rootInjectKey(KeyEvent.KEYCODE_HOME, 0, did)) return true
-        if (what == "recents" && rootInjectKey(KeyEvent.KEYCODE_APP_SWITCH, 0, did)) return true
-        val s = svc() ?: return false
+        val tid = activeTid
+        if (what == "back" && rootInjectKey(KeyEvent.KEYCODE_BACK, 0, did, tid)) return true
+        if (what == "home" && rootInjectKey(KeyEvent.KEYCODE_HOME, 0, did, tid)) return true
+        if (what == "recents" && rootInjectKey(KeyEvent.KEYCODE_APP_SWITCH, 0, did, tid)) return true
+        val s = svc() ?: run {
+            if (tid > 0L) BlackBox.finishTrace(tid, "dropped", "Global action '$what' requires Root or Accessibility", "none")
+            return false
+        }
         val a = when (what) {
             "back" -> AccessibilityService.GLOBAL_ACTION_BACK
             "home" -> AccessibilityService.GLOBAL_ACTION_HOME
@@ -555,7 +690,7 @@ object Input {
             "screenshot" -> if (Build.VERSION.SDK_INT >= 28) AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT else return false
             else -> return false
         }
-        s.global(a)
+        s.global(a, tid)
         return true
     }
 
@@ -778,13 +913,16 @@ object Input {
 
     // ---------------------------------------------------------------- TV Remote / D-Pad
     fun dpad(dir0: String) {
+        BlackBox.bump("input.dpad")
+        val tid = activeTid
         val dir = dir0.trim().lowercase()
         val st = activeState()
+        val dispLbl = "${st.mode}:D${st.displayId}(${st.width}x${st.height})"
         when (dir) {
-            "vol_up", "volumeup" -> { volume("up"); return }
-            "vol_down", "volumedown" -> { volume("down"); return }
-            "mute", "volumemute" -> { volume("mute"); return }
-            "playpause", "play_pause", "play", "pause", "next", "prev", "previous", "stop" -> { media(dir); return }
+            "vol_up", "volumeup" -> { volume("up"); BlackBox.finishTrace(tid, "ok", "Volume UP", "audio_mgr"); return }
+            "vol_down", "volumedown" -> { volume("down"); BlackBox.finishTrace(tid, "ok", "Volume DOWN", "audio_mgr"); return }
+            "mute", "volumemute" -> { volume("mute"); BlackBox.finishTrace(tid, "ok", "Volume MUTE", "audio_mgr"); return }
+            "playpause", "play_pause", "play", "pause", "next", "prev", "previous", "stop" -> { media(dir); BlackBox.finishTrace(tid, "ok", "Media key $dir", "audio_mgr"); return }
             "notifications", "quick", "power", "screenshot", "split", "lock" -> { globalByName(dir); return }
         }
         val keyCode = when (dir) {
@@ -803,9 +941,10 @@ object Input {
         }
         if (keyCode != 0 && Cfg.useRoot && RootBridge.alive) {
             if (st.displayId == 0 || RootBridge.supportsDisplayId) {
-                if (rootInjectKey(keyCode, 0, st.displayId)) {
+                if (rootInjectKey(keyCode, 0, st.displayId, tid)) {
                     lastInjectionBackend = "root_dpad(d=${st.displayId})"
                     clearError()
+                    BlackBox.updateTraceRouting(tid, dispLbl, "key=$keyCode", lastInjectionBackend, "dispatched")
                     return
                 }
             }
@@ -816,11 +955,13 @@ object Input {
         val s = svc()
         if (s != null && (st.displayId == Display.DEFAULT_DISPLAY || Build.VERSION.SDK_INT >= 30)) {
             lastInjectionBackend = "acc_dpad(d=${st.displayId})"
-            s.dpad(dir)
+            BlackBox.updateTraceRouting(tid, dispLbl, "dpad=$dir", lastInjectionBackend, "dispatched")
+            s.dpad(dir, tid)
             return
         }
         if (Cfg.dexPadMode && s != null && (dir == "ok" || dir == "center")) {
             s.padClick("left")
+            BlackBox.finishTrace(tid, "ok", "DeX Pad ok click", "dex_pad")
             return
         }
         recordError("D-Pad '$dir' on Display ${st.displayId} requires Root (uid=0) or Accessibility on Phone")
