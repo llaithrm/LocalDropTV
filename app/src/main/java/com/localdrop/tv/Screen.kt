@@ -58,6 +58,8 @@ object Screen {
         private set
     @Volatile var lastError: String = ""
         private set
+    @Volatile var lastPacketAtMs: Long = 0L
+        private set
 
     private var dpi = 320
     @Volatile private var wantW = 1280
@@ -77,8 +79,8 @@ object Screen {
         wantW = Cfg.streamMaxW()
         RootBridge.onCaptureReady = { port ->
             val st = DisplayController.state
-            // Only auto-start root capture if capture isn't already running (never kill healthy MediaProjection!)
-            if (Cfg.useRoot && !running && !RootBridge.rootCaptureFailed) {
+            // Only auto-start companion capture if capture isn't already running (never kill healthy MediaProjection!)
+            if ((Cfg.useRoot || RootBridge.privMode == "adb") && !running && !RootBridge.rootCaptureFailed) {
                 startRootCapture(appCtx ?: ctx, st, port)
             }
         }
@@ -94,15 +96,17 @@ object Screen {
         }
     }
 
-    /** Starts capture automatically using Root SurfaceControl if available and healthy. */
+    /** Starts capture automatically using Root or ADB SurfaceControl if available and healthy. */
     fun ensureStartedForActiveDisplay(ctx: Context) {
         appCtx = ctx.applicationContext
         val st = DisplayController.state
-        if (Cfg.useRoot && RootBridge.alive && RootBridge.supportsSurfaceControl && !RootBridge.rootCaptureFailed && RootBridge.capPort > 0) {
+        if (RootBridge.alive && RootBridge.supportsSurfaceControl && !RootBridge.rootCaptureFailed && RootBridge.capPort > 0) {
             if (!running) {
                 startRootCapture(ctx, st, RootBridge.capPort)
             } else if (mode == "root_surface_control" && captureDisplayId != st.displayId) {
                 onDisplayChanged(st)
+            } else if (mode == "root_surface_control" && lastPacketAtMs > 0L && System.currentTimeMillis() - lastPacketAtMs > 12_000L) {
+                startRootCapture(ctx, st, RootBridge.capPort)
             }
         }
     }
@@ -165,9 +169,10 @@ object Screen {
         lastError = ""
         mode = "root_surface_control"
         running = true
+        lastPacketAtMs = System.currentTimeMillis()
         rootReaderRunning = true
         BlackBox.bump("screen.root_start")
-        BlackBox.record("STATE", "SCREEN", "Starting Root SurfaceControl capture", "display" to st.displayId, "size" to "${st.width}x${st.height}", "port" to port)
+        BlackBox.record("STATE", "SCREEN", "Starting Companion SurfaceControl capture", "privMode" to RootBridge.privMode, "display" to st.displayId, "size" to "${st.width}x${st.height}", "port" to port)
 
         thread(isDaemon = true, name = "screen-root-reader") {
             try {
@@ -178,6 +183,7 @@ object Screen {
                 val dis = DataInputStream(BufferedInputStream(sock.getInputStream(), 128 * 1024))
                 while (rootReaderRunning && running && mode == "root_surface_control") {
                     val len = dis.readInt()
+                    lastPacketAtMs = System.currentTimeMillis()
                     if (len == 0) continue // keepalive heartbeat from RootDaemon
                     val rw = dis.readInt()
                     val rh = dis.readInt()

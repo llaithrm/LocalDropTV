@@ -141,6 +141,46 @@ object Cfg {
         get() = p().getBoolean("watchdog_enabled", true)
         set(v) = p().edit().putBoolean("watchdog_enabled", v).apply()
 
+    var autoForceRestart: Boolean
+        get() = p().getBoolean("auto_force_restart", true)
+        set(v) = p().edit().putBoolean("auto_force_restart", v).apply()
+
+    var healCount: Int
+        get() = p().getInt("heal_count", 0)
+        set(v) { p().edit().putInt("heal_count", v).commit() }
+
+    var lastHealReason: String
+        get() = p().getString("last_heal_reason", "") ?: ""
+        set(v) { p().edit().putString("last_heal_reason", v.take(180)).commit() }
+
+    var lastHealAtMs: Long
+        get() = p().getLong("last_heal_at_ms", 0L)
+        set(v) { p().edit().putLong("last_heal_at_ms", v).commit() }
+
+    var healBurstJson: String
+        get() = p().getString("heal_burst_json", "[]") ?: "[]"
+        set(v) { p().edit().putString("heal_burst_json", v).commit() }
+
+    var reopenMainOnHeal: Boolean
+        get() = p().getBoolean("reopen_main_on_heal", false)
+        set(v) { p().edit().putBoolean("reopen_main_on_heal", v).commit() }
+
+    var adbHost: String
+        get() = p().getString("adb_host", "127.0.0.1")?.ifBlank { "127.0.0.1" } ?: "127.0.0.1"
+        set(v) = p().edit().putString("adb_host", v.trim().ifEmpty { "127.0.0.1" }).apply()
+
+    var adbPort: Int
+        get() = p().getInt("adb_port", 5555).coerceIn(1, 65535)
+        set(v) = p().edit().putInt("adb_port", v.coerceIn(1, 65535)).apply()
+
+    var adbAutoConnect: Boolean
+        get() = p().getBoolean("adb_auto_connect", true)
+        set(v) = p().edit().putBoolean("adb_auto_connect", v).apply()
+
+    var customCommands: String
+        get() = p().getString("custom_commands", "[]") ?: "[]"
+        set(v) = p().edit().putString("custom_commands", v).apply()
+
     var useRoot: Boolean
         get() = p().getBoolean("use_root", true)
         set(v) = p().edit().putBoolean("use_root", v).apply()

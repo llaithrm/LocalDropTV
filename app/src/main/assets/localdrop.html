@@ -1310,6 +1310,47 @@ input[type=checkbox]{accent-color:var(--brand)}
         <a class="btn sm" href="/api/export-chat" download="localdrop_chat.txt">⬇ تصدير المحادثة</a>
         <a class="btn sm" href="/api/blackbox/download" download="localdrop_blackbox.txt" onclick="return downloadBlackBoxMerged(event)">📦 الصندوق الأسود</a>
       </div>
+      <details id="advCmdDetails" style="background:var(--surface2);border:1px solid var(--line);border-radius:10px;padding:8px 10px">
+        <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--muted)">🛠️ خيارات متقدمة (ADB عبر الشبكة · أوامر مخصصة · إصلاح ذاتي)</summary>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
+          <label class="kv" style="cursor:pointer"><span>🔄 إصلاح ذاتي إجباري عند التهنج (Auto Force-Restart)</span><input type="checkbox" id="setAutoForceRestart"></label>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            <button class="btn sm danger" type="button" onclick="triggerForceRestart()">⚡ إعادة تشغيل إجبارية للسيرفر والتطبيق</button>
+            <span id="advHealStat" style="font-size:11px;color:var(--muted)"></span>
+          </div>
+          <hr style="border:none;border-top:1px solid var(--line);margin:2px 0">
+          <div style="font-size:12px;font-weight:700">🔌 ADB الداخلي عبر الشبكة (بدون روت · uid=2000)</div>
+          <div id="advAdbStat" style="font-size:11.5px;color:var(--muted);line-height:1.5">…</div>
+          <div style="display:grid;grid-template-columns:1fr 84px;gap:6px">
+            <input id="advAdbHost" class="search-inp" placeholder="127.0.0.1" style="direction:ltr">
+            <input id="advAdbPort" type="number" class="search-inp" placeholder="5555" style="direction:ltr">
+          </div>
+          <label class="kv" style="cursor:pointer"><span>اتصال ADB تلقائي عند التشغيل</span><input type="checkbox" id="advAdbAuto"></label>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn sm primary" type="button" onclick="saveAdbConfig({connect:true})">🔌 حفظ واتصال ADB</button>
+            <button class="btn sm" type="button" onclick="saveAdbConfig({enable_acc:true})">♿ تفعيل Accessibility</button>
+            <button class="btn sm" type="button" onclick="saveAdbConfig({disconnect:true})">✖ قطع</button>
+          </div>
+          <hr style="border:none;border-top:1px solid var(--line);margin:2px 0">
+          <div style="font-size:12px;font-weight:700">⌘ تنفيذ وأمر مخصص</div>
+          <div style="display:grid;grid-template-columns:1fr 110px;gap:6px">
+            <input id="advCmdName" class="search-inp" placeholder="اسم الاختصار (اختياري عند الحفظ)">
+            <select id="advCmdMode" class="search-inp">
+              <option value="adb">ADB</option>
+              <option value="shell">Shell محلي</option>
+              <option value="router">Router</option>
+            </select>
+          </div>
+          <input id="advCmdText" class="search-inp" placeholder="مثال: dumpsys display | grep mDisplayId" style="direction:ltr">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn sm primary" type="button" onclick="runAdhocCmd()">▶ تنفيذ</button>
+            <button class="btn sm" type="button" onclick="saveCustomCmd()">💾 حفظ</button>
+            <button class="btn sm" type="button" onclick="resetCustomCmds()">↺ الافتراضية</button>
+          </div>
+          <div id="advCmdList" style="display:flex;flex-direction:column;gap:4px;max-height:170px;overflow:auto"></div>
+          <pre id="advCmdOut" style="display:none;background:#060d14;border:1px solid var(--line);border-radius:8px;padding:7px;margin:0;font-size:11px;max-height:140px;overflow:auto;direction:ltr;white-space:pre-wrap;color:#cbe3f7"></pre>
+        </div>
+      </details>
       <div class="srv-card" id="srvCard">
         <h4>🖥️ تشغيل LocalDrop على هذا الحاسوب</h4>
         <div class="muted" id="srvState">…</div>
@@ -1572,7 +1613,7 @@ $('#gEnd').onclick=async()=>{
 $('#qrTarget').addEventListener('click',e=>{const b=e.target.closest('button[data-q]');if(!b)return;qrTarget=b.dataset.q;store.set('ld_qr_target',qrTarget);drawQr()});
 
 let isAndroidHost=false,hostSw=1920,hostSh=1080,dexPadOn=false,androidApps=[];
-const STUDIO_STATE={mode:'phone',display:0,width:1080,height:1920,quality:'medium',defaultInput:'mouse',root:false,setDisplayId:false,capture:'none',clients:0,error:'',deepTrace:false};
+const STUDIO_STATE={mode:'phone',display:0,width:1080,height:1920,quality:'medium',defaultInput:'mouse',root:false,privMode:'none',uid:-1,adbConnected:false,healCount:0,input:false,setDisplayId:false,capture:'none',clients:0,error:'',deepTrace:false};
 let userChoseTouchMode=false,bbCidSeq=0;
 const BB_WEB=[];
 function bbWebLog(kind,act,tr,info){
@@ -1597,6 +1638,11 @@ function updateStudioUI(p){
     if(p.quality)STUDIO_STATE.quality=p.quality;
     if(p.default_input)STUDIO_STATE.defaultInput=p.default_input;
     if(p.root!==undefined)STUDIO_STATE.root=!!p.root;
+    if(p.priv_mode!==undefined)STUDIO_STATE.privMode=p.priv_mode||'none';
+    if(p.uid!==undefined)STUDIO_STATE.uid=p.uid;
+    if(p.adb_connected!==undefined)STUDIO_STATE.adbConnected=!!p.adb_connected;
+    if(p.heal_count!==undefined)STUDIO_STATE.healCount=p.heal_count;
+    if(p.input!==undefined)STUDIO_STATE.input=!!p.input;
     if(p.set_display_id!==undefined)STUDIO_STATE.setDisplayId=!!p.set_display_id;
     if(p.capture_mode)STUDIO_STATE.capture=p.capture_mode;
     if(p.clients!==undefined)STUDIO_STATE.clients=p.clients;
@@ -1607,9 +1653,12 @@ function updateStudioUI(p){
   const label=(st.mode==='dex'?'🖥️ DeX':'📱 Phone')+' · D'+st.display+' ('+st.width+'×'+st.height+')';
   if($('#studioLivePill'))$('#studioLivePill').textContent=label;
   if($('#fsDispBadge'))$('#fsDispBadge').textContent=(st.mode==='dex'?'DeX':'Phone')+' D'+st.display;
-  if($('#studioLiveDetail'))$('#studioLiveDetail').textContent='Input: '+st.defaultInput+' · Quality: '+st.quality+' · Root: '+(st.root?'uid=0 (setDisplayId='+st.setDisplayId+')':'OFF')+' · Capture: '+st.capture+' · Clients: '+st.clients;
+  const privTxt=st.root?(st.privMode+' uid='+(st.uid>=0?st.uid:'?')+' (setDisplayId='+st.setDisplayId+')'):(st.adbConnected?'ADB ready':'OFF');
+  if($('#studioLiveDetail'))$('#studioLiveDetail').textContent='Input: '+st.defaultInput+' · Quality: '+st.quality+' · Priv: '+privTxt+' · Acc: '+(st.input?'ON':'OFF')+' · Capture: '+st.capture+' · Clients: '+st.clients;
+  const autoWarn=(!st.root&&!st.input)?'⚠️ فعّل إمكانية الوصول (Accessibility) في الهاتف أو وصل ADB عبر الشبكة من الإعدادات المتقدمة ليعمل التحكم!':(st.capture==='none'?'⚠️ البث متوقف: اضغط Start لبث الشاشة داخل التطبيق على الهاتف':'');
+  const errTxt=st.error||autoWarn;
   const errEl=$('#studioErrTxt');
-  if(errEl){errEl.textContent=st.error?'⚠️ '+st.error:'';errEl.style.display=st.error?'block':'none'}
+  if(errEl){errEl.textContent=errTxt?(errTxt.startsWith('⚠️')?errTxt:'⚠️ '+errTxt):'';errEl.style.display=errTxt?'block':'none'}
   if($('#stQLow'))$('#stQLow').classList.toggle('primary',st.quality==='low');
   if($('#stQMed'))$('#stQMed').classList.toggle('primary',st.quality==='medium');
   if($('#stQHigh'))$('#stQHigh').classList.toggle('primary',st.quality==='high');
@@ -2149,7 +2198,92 @@ $('#btnSettings').onclick=async()=>{
   if($('#setDeepTrace'))$('#setDeepTrace').checked=!!STUDIO_STATE.deepTrace;
   $('#statCounts').textContent=`${d.stats.devices} جهاز • ${d.stats.files} ملف • ${d.stats.messages} رسالة`;
   $('#settingsModal').classList.add('show');
-  loadServerCard();
+  if($('#advCmdDetails'))$('#advCmdDetails').hidden=!isAndroidHost;
+  if(!isAndroidHost)loadServerCard(); else if($('#srvCard'))$('#srvCard').hidden=true;
+  if(isAndroidHost)loadAdvSettings();
+};
+let advCustomCmds=[];
+function renderAdvSettings(d){
+  if(!d)return;
+  updateStudioUI(d);
+  if($('#setAutoForceRestart'))$('#setAutoForceRestart').checked=!!d.auto_force_restart;
+  if($('#advHealStat'))$('#advHealStat').textContent=`مرات الإصلاح التلقائي: ${d.heal_count||0}`+(d.last_heal_reason?` (${d.last_heal_reason})`:'');
+  if($('#advAdbHost'))$('#advAdbHost').value=d.adb_host||'127.0.0.1';
+  if($('#advAdbPort'))$('#advAdbPort').value=String(d.adb_port||5555);
+  if($('#advAdbAuto'))$('#advAdbAuto').checked=!!d.adb_auto;
+  const adbTxt=d.adb_connected?`متصل ✓ (${d.adb_banner||'adbd'})`:`غير متصل (${d.adb_err||'المنفذ مغلق — فعّله مرة واحدة بـ USB: adb tcpip '+(d.adb_port||5555)})`;
+  if($('#advAdbStat'))$('#advAdbStat').innerHTML=`الحالة: <b style="color:${d.adb_connected?'var(--brand)':'var(--muted)'}">${esc(adbTxt)}</b> · Companion: <b>${esc(d.priv_mode||'none')}</b> (uid=${d.uid??-1})`;
+  advCustomCmds=Array.isArray(d.commands)?d.commands:[];
+  const box=$('#advCmdList');
+  if(box){
+    box.innerHTML=advCustomCmds.map(c=>`<div class="kv" style="gap:6px;padding:4px 0"><div style="min-width:0;flex:1"><div style="font-size:12px;font-weight:700">${esc(c.name)} <span class="tag">${esc(c.mode)}</span></div><div style="font-size:10.5px;color:var(--muted);direction:ltr;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.command)}</div></div><button class="btn sm primary" type="button" onclick="runSavedCmd('${esc(c.id)}')">▶</button><button class="btn sm danger" type="button" onclick="delCustomCmd('${esc(c.id)}')">✕</button></div>`).join('')||'<div class="empty" style="padding:8px">لا توجد أوامر</div>';
+  }
+}
+async function loadAdvSettings(){
+  try{
+    const r=await api('/api/settings/advanced');if(!r.ok)return;
+    const d=await r.json();renderAdvSettings(d);
+    if(isAndroidHost&&$('#srvCard'))$('#srvCard').hidden=true;
+  }catch(e){}
+}
+function showAdvOut(txt){
+  const el=$('#advCmdOut');if(!el)return;
+  el.style.display='block';el.textContent=txt||'—';
+}
+window.saveAdbConfig=async(extra={})=>{
+  try{
+    const body=Object.assign({
+      adb_host:($('#advAdbHost')?.value||'127.0.0.1').trim()||'127.0.0.1',
+      adb_port:parseInt($('#advAdbPort')?.value||'5555',10)||5555,
+      adb_auto:!!$('#advAdbAuto')?.checked,
+      auto_force_restart:!!$('#setAutoForceRestart')?.checked
+    },extra);
+    showAdvOut('⏳ جارٍ تنفيذ الطلب...');
+    const r=await api('/api/settings/adb',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=await r.json();renderAdvSettings(d);
+    if(d.msg)showAdvOut((d.ok?'✓ ':'✖ ')+d.msg);
+    toast(d.ok?'تم ✓':'تعذر التنفيذ');
+  }catch(e){showAdvOut('خطأ في الاتصال بالخادم')}
+};
+if($('#setAutoForceRestart'))$('#setAutoForceRestart').onchange=()=>saveAdbConfig({});
+if($('#advAdbAuto'))$('#advAdbAuto').onchange=()=>saveAdbConfig({});
+window.runAdhocCmd=async()=>{
+  const cmd=($('#advCmdText')?.value||'').trim(),mode=$('#advCmdMode')?.value||'adb';
+  if(!cmd){toast('اكتب الأمر أولاً');return}
+  showAdvOut('⏳ تنفيذ ('+mode+')...');
+  try{
+    const r=await api('/api/adb/exec',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode,cmd})});
+    const d=await r.json();
+    showAdvOut(`[${d.mode||mode} exit=${d.exit} ${d.elapsed_ms||0}ms]\n`+(d.output||d.err||'(بدون مخرجات)'));
+  }catch(e){showAdvOut('فشل إرسال الأمر')}
+};
+window.runSavedCmd=async id=>{
+  showAdvOut('⏳ تنفيذ...');
+  try{
+    const r=await api('/api/adb/exec',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
+    const d=await r.json();
+    showAdvOut(`[${d.mode} exit=${d.exit} ${d.elapsed_ms||0}ms]\n`+(d.output||d.err||'(بدون مخرجات)'));
+  }catch(e){showAdvOut('فشل التنفيذ')}
+};
+window.saveCustomCmd=async()=>{
+  const command=($('#advCmdText')?.value||'').trim();if(!command){toast('اكتب الأمر أولاً');return}
+  const name=($('#advCmdName')?.value||'').trim()||command.slice(0,26),mode=$('#advCmdMode')?.value||'adb';
+  const r=await api('/api/custom-cmds',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'save',name,mode,command})});
+  if(r.ok){$('#advCmdName').value='';await loadAdvSettings();toast('تم حفظ الأمر ✓')}
+};
+window.delCustomCmd=async id=>{
+  const r=await api('/api/custom-cmds',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'delete',id})});
+  if(r.ok)await loadAdvSettings();
+};
+window.resetCustomCmds=async()=>{
+  const r=await api('/api/custom-cmds',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'reset'})});
+  if(r.ok){await loadAdvSettings();toast('تمت استعادة الافتراضيات')}
+};
+window.triggerForceRestart=async()=>{
+  if(!confirm('سيتم إعادة تشغيل السيرفر والتطبيق إجبارياً وفتحهما من جديد خلال ثانيتين. متابعة؟'))return;
+  toast('🔄 جارٍ إعادة التشغيل القسري وإعادة الفتح...',4000);
+  await api('/api/self-heal/restart',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reopen_ui:true})}).catch(()=>{});
+  setTimeout(()=>{const t=setInterval(async()=>{try{const r=await fetch('/api/ping');if(r.ok){clearInterval(t);location.reload()}}catch(e){}},900)},1800);
 };
 // ---- server card (this PC only): admin mode, start with Windows, stop
 async function loadServerCard(){

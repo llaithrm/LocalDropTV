@@ -61,6 +61,13 @@ object Input {
 
     val available: Boolean get() = RootBridge.alive || InputService.inst != null
 
+    fun pingExecutor(onDone: () -> Unit) {
+        try {
+            exec.execute { onDone() }
+        } catch (_: Exception) {
+        }
+    }
+
     fun activeState(): DisplayController.State = DisplayController.state
 
     fun onDisplayChanged(st: DisplayController.State) {
@@ -141,9 +148,9 @@ object Input {
     }
 
     private fun shouldUseRootForDisplay(did: Int): Boolean {
-        if (!Cfg.useRoot || !RootBridge.alive) return false
+        if (!RootBridge.alive) return false
         if (did != Display.DEFAULT_DISPLAY) return RootBridge.supportsDisplayId
-        // On Phone Display 0: prefer battle-tested AccessibilityService if available; use Root as fallback
+        // On Phone Display 0: prefer battle-tested AccessibilityService if available; use Root/ADB companion as fallback
         return InputService.inst == null
     }
 
@@ -221,7 +228,12 @@ object Input {
         val st = activeState()
         val dispLbl = "${st.mode}:D${st.displayId}(${st.width}x${st.height})"
         if (Cfg.dexPadMode) {
-            svc()?.padMove(dx.toFloat(), dy.toFloat())
+            val s = svc()
+            if (s == null) {
+                BlackBox.updateTraceRouting(tid, dispLbl, "dxy(${dx.toInt()},${dy.toInt()})", "dex_pad", "dropped", "DeX Touchpad ON but AccessibilityService is OFF")
+                return
+            }
+            s.padMove(dx.toFloat(), dy.toFloat())
             lastInjectionBackend = "dex_pad"
             BlackBox.updateTraceRouting(tid, dispLbl, "dxy(${dx.toInt()},${dy.toInt()})", "dex_pad", "ok", "Relayed via DeX Touchpad on D0")
             return
@@ -335,10 +347,15 @@ object Input {
         val dispLbl = "${st.mode}:D${st.displayId}(${st.width}x${st.height})"
         val xyLbl = "(${cursorX.toInt()},${cursorY.toInt()})"
         if (Cfg.dexPadMode) {
+            val s = svc()
+            if (s == null) {
+                recordError("DeX Touchpad Mode needs Accessibility Service ON (or switch OFF DeX Touchpad in Settings)")
+                return
+            }
             dragging = true
             dragJob?.cancel(false)
             dragJob = exec.schedule({ if (dragging) up() }, 2000, TimeUnit.MILLISECONDS)
-            svc()?.padDrag(true)
+            s.padDrag(true)
             BlackBox.finishTrace(tid, "ok", "DeX Touchpad drag down started", "dex_pad")
             return
         }
@@ -423,8 +440,10 @@ object Input {
     private var scrollX = 0.0
     private var zoomAcc = 0.0
     private var scrollJob: ScheduledFuture<*>? = null
+    private var pendingScrollTid = 0L
 
     private fun scroll(dy: Double, dx: Double, ctrl: Boolean) {
+        if (activeTid > 0L) pendingScrollTid = activeTid
         if (ctrl) zoomAcc += dy else {
             scrollY += dy
             scrollX += dx
@@ -434,34 +453,57 @@ object Input {
 
     private fun flushScroll() {
         scrollJob = null
+        val tid = pendingScrollTid
+        pendingScrollTid = 0L
         val st = activeState()
+        val dispLbl = "${st.mode}:D${st.displayId}(${st.width}x${st.height})"
         val w = st.width.toFloat()
         val h = st.height.toFloat()
         if (zoomAcc != 0.0) {
             val s = svc()
             val d = (zoomAcc / 120.0 * 0.08 * minOf(w, h)).toFloat().coerceIn(-0.35f * w, 0.35f * w)
             zoomAcc = 0.0
+            if (s == null) {
+                BlackBox.finishTrace(tid, "dropped", "Zoom pinch requires AccessibilityService", "none")
+                return
+            }
             val gap0 = if (d > 0) 0.05f * w else 0.05f * w - d
             val gap1 = (gap0 + d).coerceAtLeast(0.02f * w)
-            s?.gesture(listOf(
+            BlackBox.updateTraceRouting(tid, dispLbl, "zoom", "acc_gesture(D${st.displayId})", "dispatched")
+            s.gesture(listOf(
                 InputService.Stroke(listOf(floatArrayOf(cursorX - gap0, cursorY), floatArrayOf(cursorX - gap1, cursorY)), 0, 280),
                 InputService.Stroke(listOf(floatArrayOf(cursorX + gap0, cursorY), floatArrayOf(cursorX + gap1, cursorY)), 0, 280),
-            ))
+            ), tid)
             return
         }
         val vs = (scrollY / 120.0).toFloat().coerceIn(-8f, 8f)
         val hs = (-scrollX / 120.0).toFloat().coerceIn(-8f, 8f)
         scrollY = 0.0
         scrollX = 0.0
-        if (Math.abs(vs) < 0.05f && Math.abs(hs) < 0.05f) return
-
-        if (Cfg.dexPadMode) {
-            svc()?.padScroll((vs * 0.12f * h), (hs * 0.12f * w))
+        if (Math.abs(vs) < 0.05f && Math.abs(hs) < 0.05f) {
+            BlackBox.finishTrace(tid, "dropped", "Scroll delta below threshold")
             return
         }
-        if (rootInjectMouse("scroll", cursorX, cursorY, st.displayId, vs, hs)) return
 
-        val s = svc() ?: return
+        if (Cfg.dexPadMode) {
+            val s = svc()
+            if (s == null) {
+                BlackBox.finishTrace(tid, "dropped", "DeX Pad scroll needs AccessibilityService ON", "dex_pad")
+                return
+            }
+            s.padScroll((vs * 0.12f * h), (hs * 0.12f * w))
+            BlackBox.finishTrace(tid, "ok", "DeX Touchpad 2-finger scroll", "dex_pad")
+            return
+        }
+        if (rootInjectMouse("scroll", cursorX, cursorY, st.displayId, vs, hs, if (Cfg.deepTrace) tid else 0L)) {
+            if (!Cfg.deepTrace) BlackBox.finishTrace(tid, "ok", "Root scroll (v=$vs, h=$hs)", "root_im(D${st.displayId})")
+            return
+        }
+
+        val s = svc() ?: run {
+            BlackBox.finishTrace(tid, "dropped", "Scroll requires Root (uid=0) or Accessibility", "none")
+            return
+        }
         val ddy = (vs * 0.12f * h).coerceIn(-0.7f * h, 0.7f * h)
         val ddx = (hs * 0.12f * w).coerceIn(-0.7f * w, 0.7f * w)
         var x0 = cursorX
@@ -470,7 +512,8 @@ object Input {
         if (y0 + ddy < 1) y0 = 1 - ddy
         if (x0 + ddx > w - 2) x0 = w - 2 - ddx
         if (x0 + ddx < 1) x0 = 1 - ddx
-        s.gesture(listOf(InputService.Stroke(listOf(floatArrayOf(x0, y0), floatArrayOf(x0 + ddx, y0 + ddy)), 0, 260)))
+        BlackBox.updateTraceRouting(tid, dispLbl, "scroll(${ddx.toInt()},${ddy.toInt()})", "acc_gesture(D${st.displayId})", "dispatched")
+        s.gesture(listOf(InputService.Stroke(listOf(floatArrayOf(x0, y0), floatArrayOf(x0 + ddx, y0 + ddy)), 0, 260)), tid)
     }
 
     // ---------------------------------------------------------------- touch (explicit X,Y + multi-touch pts)
@@ -543,7 +586,9 @@ object Input {
     private var rootTouchId: String? = null
 
     private fun touch(pts: JSONArray) {
+        val tid = activeTid
         val stState = activeState()
+        val dispLbl = "${stState.mode}:D${stState.displayId}(${stState.width}x${stState.height})"
         val t = now()
         if (fingers.isEmpty()) HostCursorOverlay.hide()
 
@@ -564,14 +609,21 @@ object Input {
                         rootTouchId == null || st == "d" -> "down".also { rootTouchId = id }
                         else -> "move"
                     }
-                    if (rootInjectTouch(phase, tx, ty, stState.displayId)) return
+                    val passTid = if (Cfg.deepTrace || phase != "move") tid else 0L
+                    if (rootInjectTouch(phase, tx, ty, stState.displayId, passTid)) {
+                        BlackBox.updateTraceRouting(tid, dispLbl, "(${tx.toInt()},${ty.toInt()})", "root_im(D${stState.displayId})", if (passTid > 0L) "dispatched" else "ok", if (passTid == 0L) "Root touch $phase" else "")
+                        return
+                    }
                 }
             }
         }
 
-        val s = svc() ?: return
         if (stState.displayId != Display.DEFAULT_DISPLAY && Build.VERSION.SDK_INT < 30) {
-            recordError("Touch on Display ${stState.displayId} requires Root daemon on Android ${Build.VERSION.RELEASE}")
+            recordError("Touch on Display ${stState.displayId} requires Root (uid=0): ${RootBridge.lastError}")
+            return
+        }
+        val s = svc() ?: run {
+            recordError("Touch on Display ${stState.displayId} requires Root (uid=0) or Accessibility on Phone")
             return
         }
         lastInjectionBackend = "accessibility(d=${stState.displayId})"
@@ -616,9 +668,12 @@ object Input {
         }
         touchLast = t
         if (fingers.isNotEmpty() && fingers.values.all { it.up }) {
-            finishTouch()
-        } else if (touchJob == null && fingers.isNotEmpty()) {
-            touchJob = exec.schedule({ touchWatchdog() }, 1500, TimeUnit.MILLISECONDS)
+            finishTouch(tid)
+        } else {
+            if (touchJob == null && fingers.isNotEmpty()) {
+                touchJob = exec.schedule({ touchWatchdog() }, 1500, TimeUnit.MILLISECONDS)
+            }
+            BlackBox.finishTrace(tid, "ok", "Accessibility touch stroke updated", "accessibility(D${stState.displayId})")
         }
     }
 
@@ -634,7 +689,7 @@ object Input {
         }
     }
 
-    private fun finishTouch() {
+    private fun finishTouch(tid: Long = 0L) {
         touchJob?.cancel(false)
         touchJob = null
         val wasLive = liveId != null && !multi
@@ -660,12 +715,13 @@ object Input {
         liveId = null
         multi = false
         if (lastPt != null) updateNormalizedCursor(lastPt[0], lastPt[1], activeState())
-        if (list.isNotEmpty()) svc()?.gesture(list)
+        if (list.isNotEmpty()) svc()?.gesture(list, tid)
+        else BlackBox.finishTrace(tid, "ok", "Accessibility live touch finished", "acc_live(D${activeState().displayId})")
     }
 
     // ---------------------------------------------------------------- global actions & keys
     private fun rootInjectKey(code: Int, meta: Int, did: Int, tid: Long = 0L): Boolean {
-        return Cfg.useRoot && RootBridge.alive && RootBridge.sendKey(code, meta, did, tid)
+        return RootBridge.alive && RootBridge.sendKey(code, meta, did, tid)
     }
 
     fun globalByName(what: String): Boolean {
@@ -675,7 +731,7 @@ object Input {
         if (what == "home" && rootInjectKey(KeyEvent.KEYCODE_HOME, 0, did, tid)) return true
         if (what == "recents" && rootInjectKey(KeyEvent.KEYCODE_APP_SWITCH, 0, did, tid)) return true
         val s = svc() ?: run {
-            if (tid > 0L) BlackBox.finishTrace(tid, "dropped", "Global action '$what' requires Root or Accessibility", "none")
+            recordError("Global action '$what' requires Root (uid=0) or Accessibility on Phone")
             return false
         }
         val a = when (what) {
@@ -838,15 +894,16 @@ object Input {
     }
 
     private fun key(k0: String, mods: Set<String>, count: Int) {
+        val tid = activeTid
         val k = k0.lowercase()
         when (k) {
-            "volumeup", "volume_up" -> { repeat(count) { volume("up") }; return }
-            "volumedown", "volume_down" -> { repeat(count) { volume("down") }; return }
-            "volumemute", "volume_mute" -> { volume("mute"); return }
-            "mediaplaypause", "playpause", "play_pause" -> { media("playpause"); return }
-            "medianext" -> { media("next"); return }
-            "mediaprev", "mediaprevious" -> { media("prev"); return }
-            "mediastop" -> { media("stop"); return }
+            "volumeup", "volume_up" -> { repeat(count) { volume("up") }; BlackBox.finishTrace(tid, "ok", "Key volume up x$count", "audio_mgr"); return }
+            "volumedown", "volume_down" -> { repeat(count) { volume("down") }; BlackBox.finishTrace(tid, "ok", "Key volume down x$count", "audio_mgr"); return }
+            "volumemute", "volume_mute" -> { volume("mute"); BlackBox.finishTrace(tid, "ok", "Key volume mute", "audio_mgr"); return }
+            "mediaplaypause", "playpause", "play_pause" -> { media("playpause"); BlackBox.finishTrace(tid, "ok", "Media playpause", "audio_mgr"); return }
+            "medianext" -> { media("next"); BlackBox.finishTrace(tid, "ok", "Media next", "audio_mgr"); return }
+            "mediaprev", "mediaprevious" -> { media("prev"); BlackBox.finishTrace(tid, "ok", "Media prev", "audio_mgr"); return }
+            "mediastop" -> { media("stop"); BlackBox.finishTrace(tid, "ok", "Media stop", "audio_mgr"); return }
         }
         val did = activeState().displayId
         val ctrl = "ctrl" in mods || "control" in mods
@@ -870,12 +927,16 @@ object Input {
             "space" -> KeyEvent.KEYCODE_SPACE
             else -> 0
         }
-        if (directCode != 0 && !ctrl && !alt && !win && rootInjectKey(directCode, 0, did)) {
+        if (directCode != 0 && !ctrl && !alt && !win && rootInjectKey(directCode, 0, did, tid)) {
             repeat((count - 1).coerceAtLeast(0)) { rootInjectKey(directCode, 0, did) }
             return
         }
 
-        val s = svc() ?: return
+        val s = svc() ?: run {
+            recordError("Key '$k0' on D$did requires Root (uid=0) or Accessibility on Phone")
+            return
+        }
+        var scrollHandled = false
         repeat(count) {
             when {
                 ctrl && k == "c" -> s.nodeAction(AccessibilityNodeInfo.ACTION_COPY)
@@ -899,15 +960,18 @@ object Input {
                 k == "end" -> s.moveCaret(1, true)
                 k == "left" || k == "arrowleft" -> s.moveCaret(-1)
                 k == "right" || k == "arrowright" -> s.moveCaret(1)
-                k == "up" || k == "arrowup" -> scroll(120.0, 0.0, false)
-                k == "down" || k == "arrowdown" -> scroll(-120.0, 0.0, false)
-                k == "pageup" || k == "pgup" || k == "prior" -> scroll(600.0, 0.0, false)
-                k == "pagedown" || k == "pgdn" || k == "next" -> scroll(-600.0, 0.0, false)
+                k == "up" || k == "arrowup" -> { scroll(120.0, 0.0, false); scrollHandled = true }
+                k == "down" || k == "arrowdown" -> { scroll(-120.0, 0.0, false); scrollHandled = true }
+                k == "pageup" || k == "pgup" || k == "prior" -> { scroll(600.0, 0.0, false); scrollHandled = true }
+                k == "pagedown" || k == "pgdn" || k == "next" -> { scroll(-600.0, 0.0, false); scrollHandled = true }
                 k == "tab" -> s.typeText("\t")
                 k == "space" -> s.typeText(" ")
                 k == "apps" || k == "contextmenu" -> click("right", false)
                 k.length == 1 && !ctrl && !alt && !win -> s.typeText(if ("shift" in mods) k0.uppercase() else k0)
             }
+        }
+        if (!scrollHandled && tid > 0L) {
+            BlackBox.finishTrace(tid, "ok", "Accessibility key('$k0' mods=$mods)", "accessibility(D$did)")
         }
     }
 
@@ -991,7 +1055,13 @@ object Input {
             }
             "text" -> {
                 val t = d.optString("text", "").take(2000)
-                if (t.isNotEmpty()) svc()?.typeText(t)
+                val s = svc()
+                if (t.isNotEmpty() && s != null) {
+                    s.typeText(t)
+                    BlackBox.finishTrace(activeTid, "ok", "Typed ${t.length} chars", "accessibility")
+                } else {
+                    recordError("Text input requires AccessibilityService ON")
+                }
             }
             "key" -> key(d.optString("key", ""), mods(d), d.optInt("count", 1).coerceIn(1, 50))
             "dpad", "remote" -> dpad(d.optString("key", d.optString("dir", "ok")))
@@ -1000,15 +1070,17 @@ object Input {
                 else handleDirectTouch(d)
             }
             "global" -> globalByName(d.optString("what"))
-            "volume" -> volume(d.optString("dir", "up"), d.optInt("val", -1))
-            "media" -> media(d.optString("cmd", "playpause"))
+            "volume" -> { volume(d.optString("dir", "up"), d.optInt("val", -1)); BlackBox.finishTrace(activeTid, "ok", "Volume adjusted", "audio_mgr") }
+            "media" -> { media(d.optString("cmd", "playpause")); BlackBox.finishTrace(activeTid, "ok", "Media dispatched", "audio_mgr") }
             "dex_pad" -> {
                 Cfg.dexPadMode = d.optBoolean("on", !Cfg.dexPadMode)
                 if (Cfg.dexPadMode) HostCursorOverlay.hide()
+                BlackBox.finishTrace(activeTid, "ok", "dex_pad=${Cfg.dexPadMode}", "cfg")
             }
             "launch", "open_app" -> {
                 val pkg = d.optString("package", d.optString("target", ""))
-                launch(pkg, d.optString("display", ""))
+                val (ok, err) = launch(pkg, d.optString("display", ""))
+                BlackBox.finishTrace(activeTid, if (ok) "ok" else "error", if (ok) "Launched $pkg" else err, "pkg_mgr")
             }
         }
     }

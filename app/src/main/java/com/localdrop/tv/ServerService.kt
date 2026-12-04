@@ -55,6 +55,16 @@ class ServerService : Service() {
             inst?.refreshNotification()
         }
 
+        fun softRecoverFromWatchdog(ctx: Context) {
+            val s = inst
+            if (s == null) {
+                start(ctx, Intent(ctx, ServerService::class.java).setAction(ACT_RESTART))
+            } else {
+                s.restartHttpAndDiscovery()
+                Input.releaseAll()
+            }
+        }
+
         fun broadcastStatus() {
             val st = DisplayController.state
             Api.broadcastWs(st.toJson()
@@ -64,6 +74,15 @@ class ServerService : Service() {
                 .put("quality", Cfg.qualityName())
                 .put("default_input", Cfg.defaultInputMode)
                 .put("root", RootBridge.alive)
+                .put("priv_mode", RootBridge.privMode)
+                .put("uid", RootBridge.uid)
+                .put("adb_connected", AdbBridge.connected)
+                .put("adb_host", Cfg.adbHost)
+                .put("adb_port", Cfg.adbPort)
+                .put("input", InputService.inst != null)
+                .put("auto_force_restart", Cfg.autoForceRestart)
+                .put("heal_count", Cfg.healCount)
+                .put("last_heal_reason", Cfg.lastHealReason)
                 .put("set_display_id", RootBridge.supportsDisplayId)
                 .put("capture_mode", Screen.mode)
                 .put("screen", Screen.running)
@@ -115,6 +134,7 @@ class ServerService : Service() {
         Db.init(this)
         StudioDb.init(this)
         DisplayController.init(this)
+        AdbBridge.init(this)
         RootBridge.init(this)
         Screen.init(this)
         Input.init(this)
@@ -143,6 +163,7 @@ class ServerService : Service() {
         }
         registerNetworkWatcher()
         startWatchdogLoop()
+        SelfHeal.start(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -219,14 +240,14 @@ class ServerService : Service() {
         reRegisterDiscovery()
         acquireLocks()
 
-        // Try starting privileged root daemon + SurfaceControl capture on background thread
+        // Try starting privileged companion (Root su OR internal ADB uid=2000) + SurfaceControl capture
         Thread({
-            if (Cfg.useRoot && RootBridge.startIfNeeded(false)) {
+            if ((Cfg.useRoot || Cfg.adbAutoConnect) && RootBridge.startIfNeeded(false)) {
                 Screen.ensureStartedForActiveDisplay(applicationContext)
                 broadcastStatus()
                 refreshNotification()
             }
-        }, "root-init").apply { isDaemon = true; start() }
+        }, "priv-init").apply { isDaemon = true; start() }
     }
 
     private fun restartHttpAndDiscovery() {
@@ -300,9 +321,10 @@ class ServerService : Service() {
                 if (ipNow != lastIp) {
                     onNetworkIpChanged(ipNow)
                 }
-                if (Cfg.watchdogEnabled && Cfg.useRoot && !RootBridge.alive && !RootBridge.tried) {
+                if (Cfg.watchdogEnabled && (Cfg.useRoot || Cfg.adbAutoConnect) && !RootBridge.alive && !RootBridge.tried) {
                     if (RootBridge.startIfNeeded(false)) {
                         Screen.ensureStartedForActiveDisplay(applicationContext)
+                        broadcastStatus()
                     }
                 }
                 if (Cfg.watchdogEnabled && RootBridge.alive && RootBridge.supportsSurfaceControl && !RootBridge.rootCaptureFailed && !Screen.running) {
@@ -352,6 +374,7 @@ class ServerService : Service() {
     override fun onDestroy() {
         BlackBox.record("STATE", "SERVICE", "ServerService onDestroy", "intentionalStop" to intentionalStop)
         serviceAlive = false
+        SelfHeal.stop()
         if (inst === this) inst = null
         DisplayController.removeListener(displayCb)
         try { netCb?.let { cm?.unregisterNetworkCallback(it) } } catch (_: Exception) {}

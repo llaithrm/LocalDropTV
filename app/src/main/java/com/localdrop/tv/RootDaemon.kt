@@ -55,6 +55,8 @@ object RootDaemon {
     private var scSetProjection: Method? = null
 
     private val outLock = Any()
+    @Volatile private var ctrlWriter: java.io.BufferedWriter? = null
+    @Volatile private var ctrlSock: Socket? = null
 
     // SurfaceControl capture state
     private var capThread: HandlerThread? = null
@@ -87,8 +89,15 @@ object RootDaemon {
     private fun emit(obj: JSONObject) {
         synchronized(outLock) {
             try {
-                System.out.println(obj.toString())
-                System.out.flush()
+                val cw = ctrlWriter
+                if (cw != null) {
+                    cw.write(obj.toString())
+                    cw.write('\n'.code)
+                    cw.flush()
+                } else {
+                    System.out.println(obj.toString())
+                    System.out.flush()
+                }
             } catch (_: Throwable) {
             }
         }
@@ -622,11 +631,38 @@ object RootDaemon {
     @JvmStatic
     fun main(args: Array<String>) {
         Looper.prepareMainLooper()
+        var connectPort = 0
+        var connectToken = ""
+        for (a in args) {
+            when {
+                a.startsWith("--connect=") -> connectPort = a.substring(10).toIntOrNull() ?: 0
+                a.startsWith("--token=") -> connectToken = a.substring(8)
+            }
+        }
+        var cmdReader: BufferedReader? = null
+        if (connectPort in 1..65535) {
+            try {
+                val s = Socket(InetAddress.getByName("127.0.0.1"), connectPort)
+                s.tcpNoDelay = true
+                ctrlSock = s
+                val bw = java.io.BufferedWriter(java.io.OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
+                ctrlWriter = bw
+                if (connectToken.isNotEmpty()) {
+                    emit(JSONObject().put("type", "auth").put("token", connectToken))
+                }
+                cmdReader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
+            } catch (t: Throwable) {
+                System.err.println("ctrl connect failed: $t")
+                System.exit(1)
+                return
+            }
+        }
         val (ok, refErr) = initReflection()
         val capPort = startCapSocket()
         emit(JSONObject()
             .put("type", "ready")
             .put("uid", Process.myUid())
+            .put("backend", if (Process.myUid() == 0) "root" else "adb_shell")
             .put("ready", ok)
             .put("setDisplayId", setDisplayIdMethod != null)
             .put("surfaceControl", scCreateDisplay != null && scSetLayerStack != null)
@@ -645,7 +681,7 @@ object RootDaemon {
 
         thread(isDaemon = true, name = "root-stdin") {
             try {
-                val br = BufferedReader(InputStreamReader(System.`in`, Charsets.UTF_8))
+                val br = cmdReader ?: BufferedReader(InputStreamReader(System.`in`, Charsets.UTF_8))
                 while (true) {
                     val line = br.readLine() ?: break
                     if (line.isBlank()) continue

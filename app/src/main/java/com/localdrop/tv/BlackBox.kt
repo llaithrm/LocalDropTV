@@ -209,9 +209,15 @@ object BlackBox {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
                 writeCrashSync(thread, throwable)
+                appCtx?.let { SelfHeal.onUncaughtCrash(it, throwable) }
             } catch (_: Throwable) {
             }
-            prev?.uncaughtException(thread, throwable)
+            if (Cfg.serverEnabled && Cfg.watchdogEnabled && Cfg.autoForceRestart) {
+                android.os.Process.killProcess(android.os.Process.myPid())
+                Runtime.getRuntime().halt(2)
+            } else {
+                prev?.uncaughtException(thread, throwable)
+            }
         }
     }
 
@@ -571,21 +577,25 @@ object BlackBox {
             out += "[ISSUE] External display D${ext.id} exists, yet ActiveDisplay stayed at D0!"
         }
 
-        // 3. Root Engine & Capture Pipeline
-        if (Cfg.useRoot) {
-            if (!RootBridge.alive) {
-                out += "[ISSUE] Root Engine enabled (useRoot=true), but RootDaemon is NOT alive (${RootBridge.lastError.ifEmpty { "not started/denied" }})."
-            } else {
-                out += "[OK] RootDaemon alive (uid=${RootBridge.uid}, setDisplayId=${RootBridge.supportsDisplayId}, SurfaceControl=${RootBridge.supportsSurfaceControl}, capPort=${RootBridge.capPort})."
-                if (ext != null && !RootBridge.supportsDisplayId) {
-                    out += "[ISSUE/DEV] ROM lacks InputEvent.setDisplayId(int); DeX D${ext.id} root injection cannot route without alternative UHID/Accessibility display routing."
-                }
-                if (RootBridge.rootCaptureFailed) {
-                    out += "[WARN/DEV] Root SurfaceControl capture failed (${RootBridge.lastError}); needs MediaProjection fallback on D${st.displayId}."
-                }
+        // 3. Privileged Engine (Root uid=0 OR ADB uid=2000) & Capture Pipeline
+        if (RootBridge.alive) {
+            out += "[OK] Companion alive via ${RootBridge.privMode} (uid=${RootBridge.uid}, setDisplayId=${RootBridge.supportsDisplayId}, SurfaceControl=${RootBridge.supportsSurfaceControl}, capPort=${RootBridge.capPort})."
+            if (ext != null && !RootBridge.supportsDisplayId) {
+                out += "[ISSUE/DEV] ROM lacks InputEvent.setDisplayId(int); DeX D${ext.id} direct injection cannot route without Accessibility/touchpad."
+            }
+            if (RootBridge.rootCaptureFailed) {
+                out += "[WARN/DEV] Companion SurfaceControl capture failed (${RootBridge.lastError}); use MediaProjection on D${st.displayId}."
             }
         } else {
-            out += "[INFO] Root Engine OFF (useRoot=false) — relying on AccessibilityService + MediaProjection."
+            val rooted = RootBridge.hasSuBinary()
+            if (rooted && Cfg.useRoot) {
+                out += "[ISSUE] Root binary detected but RootDaemon is NOT alive (${RootBridge.lastError.ifEmpty { "denied/timeout" }})."
+            } else {
+                out += "[INFO] Non-rooted device (no su) | ADB TCP(${Cfg.adbHost}:${Cfg.adbPort}) connected=${AdbBridge.connected} (${AdbBridge.lastError.ifEmpty { "idle" }})."
+            }
+        }
+        if (Cfg.healCount > 0 || Cfg.lastHealReason.isNotEmpty()) {
+            out += "[INFO] SelfHeal: count=${Cfg.healCount}, autoForceRestart=${Cfg.autoForceRestart}, lastReason='${Cfg.lastHealReason}', httpFailStreak=${SelfHeal.httpFailStreak}."
         }
 
         if (!Screen.running) {
@@ -597,6 +607,12 @@ object BlackBox {
         }
 
         // 4. Accessibility & Input Injection
+        if (!RootBridge.alive && InputService.inst == null) {
+            out += "[CRITICAL] BOTH RootDaemon AND AccessibilityService are OFF! Touch, Click, Key, & D-Pad cannot reach Android until Accessibility is enabled in Settings or Root (su) is granted."
+        }
+        if (Cfg.dexPadMode && InputService.inst == null) {
+            out += "[ISSUE] DeX Touchpad Mode (dexPad=true) is ON, yet AccessibilityService is OFF — all mouse moves & clicks are dropped!"
+        }
         if (InputService.inst == null) {
             out += "[WARN] AccessibilityService (InputService) is NOT active — Phone D0 direct gestures, Pad relay, & D-Pad focus fallback are disabled."
         } else {

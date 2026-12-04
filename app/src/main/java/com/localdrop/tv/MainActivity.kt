@@ -102,6 +102,7 @@ class MainActivity : Activity() {
         Db.init(this)
         StudioDb.init(this)
         DisplayController.init(this)
+        AdbBridge.init(this)
         RootBridge.init(this)
         Screen.init(this)
         Input.init(this)
@@ -112,12 +113,19 @@ class MainActivity : Activity() {
         if (Cfg.serverEnabled && Cfg.autoStartOnLaunch) {
             ServerService.start(this, Intent(this, ServerService::class.java).setAction(ServerService.ACT_START))
         }
+        if (((Cfg.useRoot && RootBridge.hasSuBinary()) || Cfg.adbAutoConnect) && !RootBridge.alive) {
+            bg.execute {
+                RootBridge.startIfNeeded(forceRetry = true)
+                if (RootBridge.alive) Screen.ensureStartedForActiveDisplay(this)
+                Ui.main.post { updateHeaderStatus(); if (tab == TAB_HOST) renderHostStatus() }
+            }
+        }
         auto = intent?.getBooleanExtra(EXTRA_AUTO, false) == true
         tab = intent?.getIntExtra(EXTRA_TAB, TAB_DEVICES) ?: TAB_DEVICES
         lastConfigWidth = resources.configuration.screenWidthDp
         buildShell()
         showTab(tab)
-        if ((auto || Cfg.autoScreen) && !Screen.running && !Cfg.useRoot) startScreen()
+        if ((auto || Cfg.autoScreen) && !Screen.running && !RootBridge.alive) startScreen()
         if (!Cfg.firstLaunchDone) Cfg.firstLaunchDone = true
         if (!qrShownThisLaunch && Cfg.showQrOnLaunch) {
             qrShownThisLaunch = true
@@ -1200,10 +1208,12 @@ class MainActivity : Activity() {
         }
 
         val rootDetail = when {
-            RootBridge.alive -> "uid=${RootBridge.uid}  ·  setDisplayId=${RootBridge.supportsDisplayId}  ·  SurfaceControl=${RootBridge.supportsSurfaceControl}"
-            else -> "Root not connected (${RootBridge.lastError.ifEmpty { "tap Retry Root" }})"
+            RootBridge.alive -> "${RootBridge.privMode} uid=${RootBridge.uid}  ·  setDisplayId=${RootBridge.supportsDisplayId}  ·  SurfaceControl=${RootBridge.supportsSurfaceControl}"
+            AdbBridge.connected -> "ADB connected (${Cfg.adbHost}:${Cfg.adbPort}) — tap Retry to launch D3 companion"
+            !RootBridge.hasSuBinary() -> "Non-rooted device · Optional: connect ADB TCP (${Cfg.adbHost}:${Cfg.adbPort}) in Settings"
+            else -> "Not connected (${RootBridge.lastError.ifEmpty { "tap Retry" }})"
         }
-        statusRow(RootBridge.alive, "Root Injection (Display ID)", rootDetail, "Retry Root") {
+        statusRow(RootBridge.alive, "Privileged Engine (Root / ADB)", rootDetail, "Retry") {
             bg.execute {
                 RootBridge.startIfNeeded(forceRetry = true)
                 if (RootBridge.alive) Screen.ensureStartedForActiveDisplay(this)
@@ -1284,7 +1294,7 @@ class MainActivity : Activity() {
 
     private fun startScreen() {
         if (Cfg.serverEnabled) ServerService.start(this, Intent(this, ServerService::class.java).setAction(ServerService.ACT_START))
-        if (Cfg.useRoot && !RootBridge.rootCaptureFailed) {
+        if (!RootBridge.rootCaptureFailed && (RootBridge.alive || (Cfg.useRoot && RootBridge.hasSuBinary()) || AdbBridge.connected)) {
             if (RootBridge.alive && RootBridge.supportsSurfaceControl) {
                 Screen.ensureStartedForActiveDisplay(this)
                 if (auto) moveTaskToBack(true)
@@ -1335,12 +1345,14 @@ class MainActivity : Activity() {
         val running = ServerService.http?.running == true
         val st = DisplayController.state
         val statusWord = if (running) "RUNNING" else "STOPPED"
+        val healLine = if (Cfg.healCount > 0 || Cfg.lastHealReason.isNotEmpty()) "\nSelfHeals: ${Cfg.healCount} (${Cfg.lastHealReason.ifEmpty { "ok" }})" else ""
         val errLine = Cfg.lastError.takeIf { it.isNotEmpty() }?.let { "\nError: $it" } ?: ""
         settingsStatusTv.text = "Status: $statusWord\n" +
             "IP: ${Util.ip()}   ·   Port: ${Cfg.activePort} (configured ${Cfg.port})\n" +
             "Connected WebSocket Clients: ${ServerService.wsClientsCount}\n" +
             "Current Mode: ${st.mode.uppercase()}   ·   ActiveDisplay: ${st.displayId} (${st.width}×${st.height})\n" +
-            "Root uid=0: ${RootBridge.alive} (setDisplayId=${RootBridge.supportsDisplayId})   ·   Capture: ${Screen.mode}" +
+            "Priv: ${RootBridge.privMode} (uid=${RootBridge.uid}, ADB=${AdbBridge.connected})   ·   Acc: ${InputService.inst != null}   ·   Capture: ${Screen.mode}" +
+            healLine +
             errLine
     }
 
@@ -1515,6 +1527,14 @@ Samsung S8+ / One UI Keep-Alive Checklist:
             if (it && Cfg.serverEnabled) WatchdogReceiver.scheduleNext(this, 5000L)
             else WatchdogReceiver.cancel(this)
         })
+        c2.addView(Ui.divider(this))
+        c2.addView(Ui.switchRow(this, "إصلاح ذاتي إجباري عند التهنج", "إعادة تشغيل قسري للتطبيق والسيرفر تلقائياً عند توقف الاستجابة", Cfg.autoForceRestart) {
+            Cfg.autoForceRestart = it
+        })
+        c2.addView(Ui.full(Ui.button(this, "🔄 إعادة تشغيل إجبارية للتطبيق والسيرفر الآن", Ui.RED_DIM) {
+            Ui.toast(this, "جارٍ إعادة التشغيل القسري وفتح السيرفر...")
+            bg.execute { SelfHeal.forceRestartProcess(this, "inapp_manual_force_restart", reopenUi = true, manual = true) }
+        }, 6))
         c2.addView(Ui.divider(this))
         c2.addView(Ui.switchRow(this, s(R.string.set_notify), s(R.string.set_notify_sub), Cfg.notify) { Cfg.notify = it })
 
@@ -1747,6 +1767,138 @@ Samsung S8+ / One UI Keep-Alive Checklist:
         content.addView(c0)
         content.addView(cKiosk)
         content.addView(Ui.grid2(this, listOf(c1, c2, c3, c4)))
+
+        // Collapsed-by-default quiet Advanced Settings card: ADB over Network + Custom Commands
+        val cAdv = Ui.card(this, 14)
+        val advBody = Ui.vbox(this).apply { visibility = View.GONE }
+        val advToggle = Ui.full(Ui.button(this, "🛠️ خيارات متقدمة: ADB عبر الشبكة وأوامر مخصصة ▾", Ui.CARD2) {})
+        advToggle.setOnClickListener {
+            val open = advBody.visibility != View.VISIBLE
+            advBody.visibility = if (open) View.VISIBLE else View.GONE
+            (advToggle as? Button)?.text = if (open) "🛠️ إخفاء الخيارات المتقدمة (ADB والأوامر المخصصة) ▴" else "🛠️ خيارات متقدمة: ADB عبر الشبكة وأوامر مخصصة ▾"
+        }
+        cAdv.addView(advToggle)
+
+        val adbStatTv = Ui.text(this, "", 12f, Ui.MUTED).apply { setTextIsSelectable(true) }
+        fun refreshAdbStat() {
+            adbStatTv.text = "ADB TCP: ${if (AdbBridge.connected) "متصل ✓ (${AdbBridge.lastEndpoint})" else "غير متصل"} · " +
+                "Companion: ${RootBridge.privMode} (uid=${RootBridge.uid})\n" +
+                (if (AdbBridge.lastError.isNotEmpty()) "ملاحظة: ${AdbBridge.lastError}" else "لتشغيل ADB بدون روت: وصّل USB مرة واحدة ونفّذ adb tcpip ${Cfg.adbPort}")
+        }
+        refreshAdbStat()
+        advBody.addView(adbStatTv)
+
+        val adbRow = Ui.hbox(this)
+        val adbHostInp = Ui.inputField(this, "127.0.0.1", Cfg.adbHost, false, true)
+        val adbPortInp = Ui.inputField(this, "5555", Cfg.adbPort.toString(), false, true).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        adbRow.addView(adbHostInp, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f).apply { marginEnd = Ui.dp(this@MainActivity, 6) })
+        adbRow.addView(adbPortInp, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        advBody.addView(adbRow)
+
+        advBody.addView(Ui.switchRow(this, "اتصال ADB تلقائي عند التشغيل", "يتصل بـ ADB TCP تلقائياً إذا كان المنفذ مفتوحاً", Cfg.adbAutoConnect) { Cfg.adbAutoConnect = it })
+
+        val adbOutTv = Ui.text(this, "", 11.5f, Ui.TEXT).apply { setTextIsSelectable(true) }
+        val adbBtns = Ui.hbox(this)
+        adbBtns.addView(Ui.weight(Ui.button(this, "🔌 اتصال ADB", Ui.ACCENT) {
+            Cfg.adbHost = adbHostInp.text.toString().trim().ifEmpty { "127.0.0.1" }
+            Cfg.adbPort = (adbPortInp.text.toString().toIntOrNull() ?: 5555).coerceIn(1, 65535)
+            adbOutTv.text = "جارٍ الاتصال بـ ${Cfg.adbHost}:${Cfg.adbPort}..."
+            bg.execute {
+                val (ok, msg) = AdbBridge.connect(Cfg.adbHost, Cfg.adbPort)
+                if (ok) {
+                    RootBridge.startViaAdbNow()
+                    Screen.ensureStartedForActiveDisplay(this)
+                }
+                Ui.main.post {
+                    refreshAdbStat()
+                    updateSettingsStatusBanner()
+                    adbOutTv.text = if (ok) "تم الاتصال ✓\n$msg\nCompanion: ${RootBridge.privMode}" else "فشل: $msg"
+                }
+            }
+        }))
+        adbBtns.addView(Ui.weight(Ui.button(this, "♿ تفعيل Accessibility", Ui.CARD2) {
+            bg.execute {
+                val res = AdbBridge.enableAccessibilityViaAdb()
+                Ui.main.post { adbOutTv.text = if (res.ok) "تم تفعيل Accessibility بنجاح ✓" else "فشل: ${res.err}" }
+            }
+        }))
+        advBody.addView(adbBtns)
+        advBody.addView(Ui.divider(this))
+
+        advBody.addView(Ui.section(this, "تشغيل أمر مخصص (ADB / Shell / Router)"))
+        val cmdModeRg = RadioGroup(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf("adb" to "ADB", "shell" to "Shell محلي", "router" to "Router").forEachIndexed { idx, p ->
+            cmdModeRg.addView(RadioButton(this).apply {
+                id = 4100 + idx
+                text = p.second
+                setTextColor(Ui.TEXT)
+            })
+        }
+        cmdModeRg.check(4100)
+        advBody.addView(cmdModeRg)
+
+        val customNameInp = Ui.inputField(this, "اسم الاختصار (عند الحفظ)", "", false, true)
+        val customCmdInp = Ui.inputField(this, "مثال: dumpsys display | grep mDisplayId", "", false, true)
+        advBody.addView(customNameInp)
+        advBody.addView(customCmdInp)
+
+        val cmdRunRow = Ui.hbox(this)
+        fun selectedCmdMode(): String = when (cmdModeRg.checkedRadioButtonId) {
+            4101 -> "shell"
+            4102 -> "router"
+            else -> "adb"
+        }
+        cmdRunRow.addView(Ui.weight(Ui.button(this, "▶ تنفيذ الآن", Ui.ACCENT) {
+            val m = selectedCmdMode()
+            val c = customCmdInp.text.toString().trim()
+            if (c.isEmpty()) return@button
+            adbOutTv.text = "⏳ تنفيذ ($m)..."
+            bg.execute {
+                val res = AdbBridge.executeAny(this, m, c)
+                Ui.main.post {
+                    refreshAdbStat()
+                    adbOutTv.text = "[${res.mode} exit=${res.exitCode} ${res.elapsedMs}ms]\n${res.output.ifEmpty { res.err }}"
+                }
+            }
+        }))
+        cmdRunRow.addView(Ui.weight(Ui.button(this, "💾 حفظ كأمر", Ui.CARD2) {
+            val nm = customNameInp.text.toString().trim().ifEmpty { customCmdInp.text.toString().trim().take(24) }
+            val cmd = customCmdInp.text.toString().trim()
+            if (AdbBridge.addOrUpdateCustomCommand("", nm, selectedCmdMode(), cmd) != null) {
+                Ui.toast(this, "تم حفظ الأمر ✓")
+                showTab(TAB_SETTINGS)
+            }
+        }))
+        advBody.addView(cmdRunRow)
+
+        val savedCmdBox = Ui.vbox(this)
+        advBody.addView(savedCmdBox)
+        for (cc in AdbBridge.listCustomCommands()) {
+            val r = Ui.hbox(this)
+            r.setPadding(0, Ui.dp(this, 3), 0, Ui.dp(this, 3))
+            r.addView(Ui.text(this, "${cc.name} [${cc.mode}]\n${cc.command}", 11.5f, Ui.TEXT),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            r.addView(Ui.button(this, "▶", Ui.ACCENT) {
+                adbOutTv.text = "⏳ ${cc.name}..."
+                bg.execute {
+                    val res = AdbBridge.executeAny(this, cc.mode, cc.command)
+                    Ui.main.post {
+                        refreshAdbStat()
+                        adbOutTv.text = "[${cc.name} / ${res.mode} exit=${res.exitCode}]\n${res.output.ifEmpty { res.err }}"
+                    }
+                }
+            }.also { it.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 10), 0) })
+            r.addView(Ui.button(this, "✕", Ui.RED_DIM) {
+                AdbBridge.deleteCustomCommand(cc.id)
+                showTab(TAB_SETTINGS)
+            }.also { it.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0) })
+            savedCmdBox.addView(r)
+        }
+        advBody.addView(adbOutTv)
+        cAdv.addView(advBody)
+        content.addView(cAdv)
     }
 
     private fun showAddFolderOptions(kind: String) {

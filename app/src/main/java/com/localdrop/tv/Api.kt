@@ -110,6 +110,10 @@ class Api(private val ctx: Context) {
                     .put("control_mode", Cfg.controlMode).put("default_input", Cfg.defaultInputMode)
                     .put("quality", Cfg.qualityName()).put("clients", ServerService.wsClientsCount)
                     .put("root", RootBridge.alive).put("set_display_id", RootBridge.supportsDisplayId)
+                    .put("priv_mode", RootBridge.privMode).put("uid", RootBridge.uid)
+                    .put("adb_connected", AdbBridge.connected).put("adb_host", Cfg.adbHost).put("adb_port", Cfg.adbPort)
+                    .put("auto_force_restart", Cfg.autoForceRestart).put("heal_count", Cfg.healCount)
+                    .put("last_heal_reason", Cfg.lastHealReason)
                     .put("touch_multi_display", RootBridge.supportsDisplayId || android.os.Build.VERSION.SDK_INT >= 30)
                     .put("dex_pad", Cfg.dexPadMode).put("dex_active", st.mode == "dex")
                     .put("error", Cfg.lastError)
@@ -175,6 +179,7 @@ class Api(private val ctx: Context) {
             p == "/api/settings" -> Http.json(r, JSONObject().put("settings", Store.publicSettings()
                 .put("access_password", if (r.isLocal) Cfg.password else ""))
                 .put("stats", JSONObject().put("devices", Store.devicesJson().length()).put("files", Store.filesJson("", true).length()).put("messages", 0)))
+            p == "/api/settings/advanced" -> Http.json(r, advancedStatusJson())
             p == "/api/admin/status" -> Http.json(r, JSONObject().put("ver", Cfg.VERSION).put("admin", RootBridge.alive)
                 .put("mdns", Cfg.mdnsHost()).put("port", Cfg.activePort).put("studio", true).put("background", true)
                 .put("clients", ServerService.wsClientsCount)
@@ -401,6 +406,76 @@ class Api(private val ctx: Context) {
                 BlackBox.recordWebClientBatch(r.json().optJSONArray("events"))
                 Http.json(r, JSONObject().put("ok", true))
             }
+            "/api/settings/adb" -> {
+                if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
+                val d = r.json()
+                if (d.has("adb_host")) Cfg.adbHost = d.optString("adb_host", "127.0.0.1")
+                if (d.has("adb_port")) Cfg.adbPort = d.optInt("adb_port", 5555)
+                if (d.has("adb_auto")) Cfg.adbAutoConnect = d.optBoolean("adb_auto", true)
+                if (d.has("auto_force_restart")) Cfg.autoForceRestart = d.optBoolean("auto_force_restart", true)
+                var actionMsg = ""
+                var actionOk = true
+                when {
+                    d.optBoolean("disconnect", false) -> {
+                        AdbBridge.disconnect()
+                        if (RootBridge.privMode == "adb") RootBridge.stop()
+                        actionMsg = "Disconnected ADB"
+                    }
+                    d.optBoolean("connect", false) -> {
+                        val (ok, msg) = AdbBridge.connect(Cfg.adbHost, Cfg.adbPort)
+                        actionOk = ok
+                        actionMsg = msg
+                        if (ok) {
+                            RootBridge.startViaAdbNow()
+                            Screen.ensureStartedForActiveDisplay(ctx)
+                        }
+                    }
+                    d.optBoolean("enable_acc", false) -> {
+                        val res = AdbBridge.enableAccessibilityViaAdb()
+                        actionOk = res.ok
+                        actionMsg = if (res.ok) "Accessibility enabled via ADB" else res.err
+                    }
+                }
+                ServerService.broadcastStatus()
+                Http.json(r, advancedStatusJson().put("ok", actionOk).put("msg", actionMsg))
+            }
+            "/api/adb/exec" -> {
+                if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
+                val d = r.json()
+                val id = d.optString("id", "")
+                val found = if (id.isNotEmpty()) AdbBridge.listCustomCommands().firstOrNull { it.id == id } else null
+                val mode = found?.mode ?: d.optString("mode", "adb")
+                val cmd = found?.command ?: d.optString("cmd", "")
+                val res = AdbBridge.executeAny(ctx, mode, cmd)
+                BlackBox.record("I", "CMD_RUN", "Custom/ADB exec", "mode" to mode, "ok" to res.ok, "exit" to res.exitCode)
+                ServerService.broadcastStatus()
+                Http.json(r, res.toJson())
+            }
+            "/api/custom-cmds" -> {
+                if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
+                val d = r.json()
+                when (d.optString("op", "save")) {
+                    "delete" -> AdbBridge.deleteCustomCommand(d.optString("id", ""))
+                    "reset" -> AdbBridge.resetDefaultCommands()
+                    else -> AdbBridge.addOrUpdateCustomCommand(
+                        d.optString("id", ""),
+                        d.optString("name", ""),
+                        d.optString("mode", "adb"),
+                        d.optString("command", ""),
+                    ) ?: return Http.err(r, 400, "invalid_command")
+                }
+                Http.json(r, JSONObject().put("ok", true).put("commands", AdbBridge.listCustomCommandsJson()))
+            }
+            "/api/self-heal/restart" -> {
+                if (!Store.canRemote(cid(r), r.isLocal)) return Http.err(r, 403, "remote_disabled")
+                val d = r.json()
+                val reopenUi = d.optBoolean("reopen_ui", false)
+                Http.json(r, JSONObject().put("ok", true).put("restarting", true))
+                thread(isDaemon = true, name = "manual-force-restart") {
+                    try { Thread.sleep(200) } catch (_: Exception) {}
+                    SelfHeal.forceRestartProcess(ctx, "browser_manual_force_restart", reopenUi = reopenUi, manual = true)
+                }
+            }
             "/api/devices/rename" -> {
                 val d = r.json()
                 val target = d.optString("cid", "").take(48)
@@ -431,6 +506,26 @@ class Api(private val ctx: Context) {
             }
         }
     }
+
+    private fun advancedStatusJson(): JSONObject = JSONObject()
+        .put("adb_host", Cfg.adbHost)
+        .put("adb_port", Cfg.adbPort)
+        .put("adb_auto", Cfg.adbAutoConnect)
+        .put("adb_connected", AdbBridge.connected)
+        .put("adb_banner", AdbBridge.deviceBanner)
+        .put("adb_err", AdbBridge.lastError)
+        .put("adb_fingerprint", AdbBridge.fingerprintHint())
+        .put("priv_mode", RootBridge.privMode)
+        .put("priv_alive", RootBridge.alive)
+        .put("uid", RootBridge.uid)
+        .put("has_su", RootBridge.hasSuBinary())
+        .put("input", InputService.inst != null)
+        .put("set_display_id", RootBridge.supportsDisplayId)
+        .put("auto_force_restart", Cfg.autoForceRestart)
+        .put("heal_count", Cfg.healCount)
+        .put("last_heal_reason", Cfg.lastHealReason)
+        .put("http_fail_streak", SelfHeal.httpFailStreak)
+        .put("commands", AdbBridge.listCustomCommandsJson())
 
     private fun upload(r: Req, me: String) {
         val lenHeader = r.h("content-length").trim()

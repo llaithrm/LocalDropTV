@@ -149,6 +149,13 @@ object CommandRouter {
                     .put("ip", Util.ip())
                     .put("clients", ServerService.wsClientsCount)
                     .put("root", RootBridge.alive)
+                    .put("priv_mode", RootBridge.privMode)
+                    .put("uid", RootBridge.uid)
+                    .put("adb_connected", AdbBridge.connected)
+                    .put("input", InputService.inst != null)
+                    .put("auto_force_restart", Cfg.autoForceRestart)
+                    .put("heal_count", Cfg.healCount)
+                    .put("last_heal_reason", Cfg.lastHealReason)
                     .put("set_display_id", RootBridge.supportsDisplayId)
                     .put("capture_mode", Screen.mode)
                     .put("screen", Screen.running)
@@ -184,18 +191,47 @@ object CommandRouter {
             }
             "dpad", "remote" -> {
                 val k = params.optString("key", params.optString("dir", "ok"))
-                Input.handle(JSONObject().put("action", "dpad").put("key", k))
-                Result(true, JSONObject().put("action", "dpad").put("ok", true).put("key", k).put("display", st.displayId))
+                Input.handle(JSONObject().put("action", "dpad").put("key", k), tid)
+                return Result(true, JSONObject().put("action", "dpad").put("ok", true).put("key", k).put("display", st.displayId).put("tid", tid))
             }
             "show_qr" -> {
                 QrOverlayManager.showEverywhere(ctx)
-                Result(true, JSONObject().put("action", "show_qr").put("ok", true).put("url", QrOverlayManager.currentUrl()))
+                Result(true, JSONObject().put("action", "show_qr").put("ok", true).put("url", QrOverlayManager.currentUrl()).put("display", st.displayId))
             }
             "restart_server" -> {
                 onServerRestartRequested?.invoke() ?: run {
                     ctx.startService(Intent(ctx, ServerService::class.java).setAction(ServerService.ACT_RESTART))
                 }
                 Result(true, JSONObject().put("action", "restart_server").put("ok", true))
+            }
+            "force_restart" -> {
+                val reopen = params.optBoolean("reopen_ui", false)
+                kotlin.concurrent.thread(isDaemon = true) {
+                    try { Thread.sleep(200) } catch (_: Exception) {}
+                    SelfHeal.forceRestartProcess(ctx, "router_force_restart", reopenUi = reopen, manual = true)
+                }
+                Result(true, JSONObject().put("action", "force_restart").put("ok", true).put("restarting", true))
+            }
+            "adb_connect" -> {
+                val host = params.optString("host", Cfg.adbHost)
+                val port = params.optInt("port", Cfg.adbPort)
+                Cfg.adbHost = host
+                Cfg.adbPort = port
+                val (ok, msg) = AdbBridge.connect(host, port)
+                if (ok) {
+                    RootBridge.startViaAdbNow()
+                    Screen.ensureStartedForActiveDisplay(ctx)
+                    onDisplayModeChanged?.invoke()
+                }
+                Result(ok, JSONObject().put("action", "adb_connect").put("ok", ok).put("msg", msg).put("priv_mode", RootBridge.privMode))
+            }
+            "adb_exec", "run_custom_cmd" -> {
+                val id = params.optString("id", "")
+                val found = if (id.isNotEmpty()) AdbBridge.listCustomCommands().firstOrNull { it.id == id } else null
+                val mode = found?.mode ?: params.optString("mode", "adb")
+                val cmd = found?.command ?: params.optString("cmd", params.optString("command", ""))
+                val res = AdbBridge.executeAny(ctx, mode, cmd)
+                Result(res.ok, res.toJson().put("action", action))
             }
 
             // ------------------------------------------------------------------ Live Remote Input actions
