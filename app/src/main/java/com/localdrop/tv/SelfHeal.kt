@@ -127,7 +127,7 @@ object SelfHeal {
         }
     }
 
-    private fun isUiActive(): Boolean = MainActivity.activeRef?.get()?.let { !it.isFinishing } == true
+    private fun isUiActive(): Boolean = MainActivity.activeInstance()?.let { !it.isFinishing } == true
 
     private fun probeLocalHttp(port: Int): Boolean {
         if (port !in 1024..65535) return false
