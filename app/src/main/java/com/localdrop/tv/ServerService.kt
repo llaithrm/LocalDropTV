@@ -91,10 +91,11 @@ class ServerService : Service() {
             Screen.onDisplayChanged(st)
             StudioOverlay.onDisplayChanged()
             QrOverlayManager.refreshIfShowing()
-            Api.broadcastWs(st.toJson()
-                .put("ip", Util.ip())
-                .put("port", Cfg.activePort)
-                .put("clients", wsClientsCount))
+            broadcastStatus()
+            refreshNotification()
+        } else if (Screen.running && Screen.captureDisplayId != st.displayId) {
+            Screen.onDisplayChanged(st)
+            broadcastStatus()
             refreshNotification()
         }
     }
@@ -290,12 +291,12 @@ class ServerService : Service() {
                 if (ipNow != lastIp) {
                     onNetworkIpChanged(ipNow)
                 }
-                if (Cfg.watchdogEnabled && Cfg.useRoot && !RootBridge.alive && !RootBridge.lastError.contains("denied", true)) {
+                if (Cfg.watchdogEnabled && Cfg.useRoot && !RootBridge.alive && !RootBridge.tried) {
                     if (RootBridge.startIfNeeded(false)) {
                         Screen.ensureStartedForActiveDisplay(applicationContext)
                     }
                 }
-                if (Cfg.watchdogEnabled && RootBridge.alive && RootBridge.supportsSurfaceControl && !Screen.running) {
+                if (Cfg.watchdogEnabled && RootBridge.alive && RootBridge.supportsSurfaceControl && !RootBridge.rootCaptureFailed && !Screen.running) {
                     Screen.ensureStartedForActiveDisplay(applicationContext)
                 }
                 refreshNotification()

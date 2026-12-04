@@ -26,6 +26,8 @@ object RootBridge {
         private set
     @Volatile var capPort = 0
         private set
+    @Volatile var rootCaptureFailed = false
+        private set
     @Volatile var lastError: String = ""
         private set
     @Volatile var tried = false
@@ -51,7 +53,8 @@ object RootBridge {
         if (alive && procAlive()) return true
         synchronized(startLock) {
             if (alive && procAlive()) return true
-            if (tried && !forceRetry && lastError.contains("denied", true)) return false
+            if (forceRetry) rootCaptureFailed = false
+            if (tried && !forceRetry && (lastError.contains("denied", true) || lastError.contains("timeout", true))) return false
             tried = true
             return launch(c)
         }
@@ -109,15 +112,17 @@ object RootBridge {
                                     Cfg.lastError = lastError
                                 } else {
                                     lastError = err
-                                    val cp = capPort
-                                    if (cp > 0) onCaptureReady?.invoke(cp)
+                                val cp = capPort
+                                if (cp > 0 && !rootCaptureFailed) onCaptureReady?.invoke(cp)
                                 }
                                 readyLatch.countDown()
                             }
                             "cap_ok" -> {
-                                if (capPort > 0) onCaptureReady?.invoke(capPort)
+                                // Only clear failure state; NEVER re-invoke onCaptureReady (would tear down active socket!)
+                                rootCaptureFailed = false
                             }
                             "cap_err" -> {
+                                rootCaptureFailed = true
                                 val err = d.optString("err", "surface_control_failed")
                                 lastError = "Root capture: $err"
                                 Cfg.lastError = lastError
@@ -188,7 +193,8 @@ object RootBridge {
 
     private fun send(obj: JSONObject): Boolean {
         if (!alive || !procAlive()) {
-            if (!startIfNeeded(forceRetry = false)) return false
+            alive = false
+            return false
         }
         val w = writer ?: return false
         return synchronized(sendLock) {

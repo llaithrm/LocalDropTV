@@ -101,20 +101,17 @@ object Input {
         exec.execute { doMove(dx, dy) }
     }
 
-    /** Injects via RootBridge first (works on Display 0 and DeX Display 1+); retries once if daemon dropped. */
+    private fun shouldUseRootForDisplay(did: Int): Boolean {
+        if (!Cfg.useRoot || !RootBridge.alive) return false
+        if (did != Display.DEFAULT_DISPLAY) return RootBridge.supportsDisplayId
+        // On Phone Display 0: prefer battle-tested AccessibilityService if available; use Root as fallback
+        return InputService.inst == null
+    }
+
+    /** Injects via RootBridge (non-blocking — never forks su on input thread). */
     private fun rootInjectMouse(type: String, x: Float, y: Float, did: Int, vs: Float = 0f, hs: Float = 0f): Boolean {
-        if (!Cfg.useRoot) return false
-        if (did != 0 && !RootBridge.supportsDisplayId && RootBridge.alive) {
-            recordError("Device ROM does not expose InputEvent.setDisplayId for Display $did")
-            return false
-        }
+        if (!shouldUseRootForDisplay(did)) return false
         if (RootBridge.sendMouse(type, x, y, did, vs, hs)) {
-            lastInjectionBackend = "root_input_manager(d=$did)"
-            clearError()
-            return true
-        }
-        // Self-repair: try relaunching root daemon once
-        if (RootBridge.startIfNeeded(forceRetry = true) && RootBridge.sendMouse(type, x, y, did, vs, hs)) {
             lastInjectionBackend = "root_input_manager(d=$did)"
             clearError()
             return true
@@ -123,17 +120,8 @@ object Input {
     }
 
     private fun rootInjectTouch(phase: String, x: Float, y: Float, did: Int): Boolean {
-        if (!Cfg.useRoot) return false
-        if (did != 0 && !RootBridge.supportsDisplayId && RootBridge.alive) {
-            recordError("Device ROM does not expose InputEvent.setDisplayId for Display $did")
-            return false
-        }
+        if (!shouldUseRootForDisplay(did)) return false
         if (RootBridge.sendTouch(phase, x, y, did)) {
-            lastInjectionBackend = "root_input_manager(d=$did)"
-            clearError()
-            return true
-        }
-        if (RootBridge.startIfNeeded(forceRetry = true) && RootBridge.sendTouch(phase, x, y, did)) {
             lastInjectionBackend = "root_input_manager(d=$did)"
             clearError()
             return true
@@ -428,8 +416,8 @@ object Input {
         val t = now()
         if (fingers.isEmpty()) HostCursorOverlay.hide()
 
-        // Prefer root injection for single-finger touch when RootBridge is active (works cleanly on BOTH Display 0 and DeX Display 1!)
-        if (Cfg.useRoot && (RootBridge.alive || stState.displayId != 0) && pts.length() >= 1) {
+        // Use Root touch ONLY for DeX Display 1+ (or Display 0 when AccessibilityService isn't active)
+        if (shouldUseRootForDisplay(stState.displayId) && pts.length() >= 1) {
             val p0 = pts.optJSONObject(0)
             if (p0 != null) {
                 val id = p0.optString("id", "0")
@@ -788,6 +776,56 @@ object Input {
         }
     }
 
+    // ---------------------------------------------------------------- TV Remote / D-Pad
+    fun dpad(dir0: String) {
+        val dir = dir0.trim().lowercase()
+        val st = activeState()
+        when (dir) {
+            "vol_up", "volumeup" -> { volume("up"); return }
+            "vol_down", "volumedown" -> { volume("down"); return }
+            "mute", "volumemute" -> { volume("mute"); return }
+            "playpause", "play_pause", "play", "pause", "next", "prev", "previous", "stop" -> { media(dir); return }
+            "notifications", "quick", "power", "screenshot", "split", "lock" -> { globalByName(dir); return }
+        }
+        val keyCode = when (dir) {
+            "up" -> KeyEvent.KEYCODE_DPAD_UP
+            "down" -> KeyEvent.KEYCODE_DPAD_DOWN
+            "left" -> KeyEvent.KEYCODE_DPAD_LEFT
+            "right" -> KeyEvent.KEYCODE_DPAD_RIGHT
+            "ok", "center", "enter" -> KeyEvent.KEYCODE_DPAD_CENTER
+            "back" -> KeyEvent.KEYCODE_BACK
+            "home" -> KeyEvent.KEYCODE_HOME
+            "recents" -> KeyEvent.KEYCODE_APP_SWITCH
+            "menu" -> KeyEvent.KEYCODE_MENU
+            "ch_up", "page_up", "pgup" -> KeyEvent.KEYCODE_PAGE_UP
+            "ch_down", "page_down", "pgdn" -> KeyEvent.KEYCODE_PAGE_DOWN
+            else -> 0
+        }
+        if (keyCode != 0 && Cfg.useRoot && RootBridge.alive) {
+            if (st.displayId == 0 || RootBridge.supportsDisplayId) {
+                if (rootInjectKey(keyCode, 0, st.displayId)) {
+                    lastInjectionBackend = "root_dpad(d=${st.displayId})"
+                    clearError()
+                    return
+                }
+            }
+        }
+        if (dir == "back" || dir == "home" || dir == "recents") {
+            if (globalByName(dir)) return
+        }
+        val s = svc()
+        if (s != null && (st.displayId == Display.DEFAULT_DISPLAY || Build.VERSION.SDK_INT >= 30)) {
+            lastInjectionBackend = "acc_dpad(d=${st.displayId})"
+            s.dpad(dir)
+            return
+        }
+        if (Cfg.dexPadMode && s != null && (dir == "ok" || dir == "center")) {
+            s.padClick("left")
+            return
+        }
+        recordError("D-Pad '$dir' on Display ${st.displayId} requires Root (uid=0) or Accessibility on Phone")
+    }
+
     // ---------------------------------------------------------------- dispatcher
     private fun dispatch(d: JSONObject) {
         when (d.optString("action")) {
@@ -815,6 +853,7 @@ object Input {
                 if (t.isNotEmpty()) svc()?.typeText(t)
             }
             "key" -> key(d.optString("key", ""), mods(d), d.optInt("count", 1).coerceIn(1, 50))
+            "dpad", "remote" -> dpad(d.optString("key", d.optString("dir", "ok")))
             "touch" -> {
                 if (d.has("pts")) touch(d.optJSONArray("pts") ?: JSONArray())
                 else handleDirectTouch(d)

@@ -534,8 +534,14 @@ class Api(private val ctx: Context) {
         val wl = Any()
         fun send(b: ByteArray, op: Int) = synchronized(wl) { Ws.send(r.out, b, op) }
         if (!Screen.running) {
-            send("NOSCREEN".toByteArray(), 1)
-            return
+            val deadline = System.currentTimeMillis() + 2000L
+            while (Screen.switching && !Screen.running && System.currentTimeMillis() < deadline) {
+                Thread.sleep(60)
+            }
+            if (!Screen.running) {
+                send("NOSCREEN".toByteArray(), 1)
+                return
+            }
         }
         Screen.requestWidth(maxW)
         val lock = ReentrantLock()
@@ -609,8 +615,14 @@ class Api(private val ctx: Context) {
                 }
                 if (!st.alive) break
                 if (!Screen.running) {
-                    send("NOSCREEN".toByteArray(), 1)
-                    break
+                    val deadline = System.currentTimeMillis() + 2000L
+                    while (Screen.switching && !Screen.running && System.currentTimeMillis() < deadline) {
+                        Thread.sleep(60)
+                    }
+                    if (!Screen.running) {
+                        send("NOSCREEN".toByteArray(), 1)
+                        break
+                    }
                 }
                 var q = qLo
                 var flags = 0
@@ -669,8 +681,14 @@ class Api(private val ctx: Context) {
         val wl = Any()
         fun send(b: ByteArray, op: Int) = synchronized(wl) { Ws.send(r.out, b, op) }
         if (!Screen.running) {
-            send("NOSCREEN".toByteArray(), 1)
-            return
+            val deadline = System.currentTimeMillis() + 2000L
+            while (Screen.switching && !Screen.running && System.currentTimeMillis() < deadline) {
+                Thread.sleep(60)
+            }
+            if (!Screen.running) {
+                send("NOSCREEN".toByteArray(), 1)
+                return
+            }
         }
         val session = H264Session({ send(it, 2) }, maxW, bps, fps)
         var feed = r.q("cur") == "client"

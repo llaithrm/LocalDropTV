@@ -89,6 +89,22 @@ object CommandRouter {
                 onDisplayModeChanged?.invoke()
                 Result(true, JSONObject().put("action", "set_control_mode").put("ok", true).put("control_mode", Cfg.controlMode))
             }
+            "switch_display" -> {
+                val next = when (Cfg.controlMode) {
+                    Cfg.MODE_PHONE -> Cfg.MODE_DEX
+                    Cfg.MODE_DEX -> Cfg.MODE_PHONE
+                    else -> if (st.mode == "dex") Cfg.MODE_PHONE else Cfg.MODE_DEX
+                }
+                Cfg.controlMode = next
+                DisplayController.refresh(forceNotify = true)
+                onDisplayModeChanged?.invoke()
+                Result(true, JSONObject().put("action", "switch_display").put("ok", true).put("control_mode", Cfg.controlMode))
+            }
+            "dpad", "remote" -> {
+                val k = params.optString("key", params.optString("dir", "ok"))
+                Input.handle(JSONObject().put("action", "dpad").put("key", k))
+                Result(true, JSONObject().put("action", "dpad").put("ok", true).put("key", k).put("display", st.displayId))
+            }
             "show_qr" -> {
                 QrOverlayManager.showEverywhere(ctx)
                 Result(true, JSONObject().put("action", "show_qr").put("ok", true).put("url", QrOverlayManager.currentUrl()))

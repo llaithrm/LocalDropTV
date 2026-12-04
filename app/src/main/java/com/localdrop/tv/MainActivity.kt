@@ -1190,11 +1190,18 @@ class MainActivity : Activity() {
 
     private fun startScreen() {
         if (Cfg.serverEnabled) ServerService.start(this, Intent(this, ServerService::class.java).setAction(ServerService.ACT_START))
-        if (Cfg.useRoot && RootBridge.startIfNeeded(false) && RootBridge.supportsSurfaceControl) {
+        if (Cfg.useRoot && RootBridge.alive && RootBridge.supportsSurfaceControl && !RootBridge.rootCaptureFailed) {
             Screen.ensureStartedForActiveDisplay(this)
+            Ui.main.postDelayed({
+                if (!Screen.running) launchMediaProjectionPrompt()
+            }, 900)
             if (auto) moveTaskToBack(true)
             return
         }
+        launchMediaProjectionPrompt()
+    }
+
+    private fun launchMediaProjectionPrompt() {
         val st = DisplayController.state
         val curDid = Util.currentDisplayId(this)
         val wantDid = st.displayId
@@ -1534,8 +1541,7 @@ Samsung S8+ / One UI Keep-Alive Checklist:
                 }
             }
             REQ_PROJ -> {
-                val curDid = Util.currentDisplayId(this)
-                val did = Util.resolveDisplayId(this, curDid)
+                val did = DisplayController.state.displayId
                 ServerService.start(
                     this,
                     Intent(this, ServerService::class.java)

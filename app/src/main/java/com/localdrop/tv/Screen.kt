@@ -44,6 +44,8 @@ object Screen {
 
     @Volatile var running = false
         private set
+    @Volatile var switching = false
+        private set
     @Volatile var mode = "none" // "root_surface_control" | "media_projection" | "none"
         private set
     @Volatile var captureDisplayId = Display.DEFAULT_DISPLAY
@@ -75,7 +77,8 @@ object Screen {
         wantW = Cfg.streamMaxW()
         RootBridge.onCaptureReady = { port ->
             val st = DisplayController.state
-            if (Cfg.useRoot && (!running || mode == "root_surface_control")) {
+            // Only auto-start root capture if capture isn't already running (never kill healthy MediaProjection!)
+            if (Cfg.useRoot && !running && !RootBridge.rootCaptureFailed) {
                 startRootCapture(appCtx ?: ctx, st, port)
             }
         }
@@ -84,24 +87,29 @@ object Screen {
             Cfg.lastError = "Capture: $err"
             if (mode == "root_surface_control") {
                 stopRootCaptureOnly()
+                running = false
+                mode = "none"
             }
             onStatusChanged?.invoke()
         }
     }
 
-    /** Starts capture automatically using Root SurfaceControl if available. */
+    /** Starts capture automatically using Root SurfaceControl if available and healthy. */
     fun ensureStartedForActiveDisplay(ctx: Context) {
         appCtx = ctx.applicationContext
         val st = DisplayController.state
-        if (Cfg.useRoot && RootBridge.startIfNeeded(false) && RootBridge.supportsSurfaceControl && RootBridge.capPort > 0) {
-            if (!running || mode != "root_surface_control" || captureDisplayId != st.displayId) {
+        if (Cfg.useRoot && RootBridge.alive && RootBridge.supportsSurfaceControl && !RootBridge.rootCaptureFailed && RootBridge.capPort > 0) {
+            if (!running) {
                 startRootCapture(ctx, st, RootBridge.capPort)
+            } else if (mode == "root_surface_control" && captureDisplayId != st.displayId) {
+                onDisplayChanged(st)
             }
         }
     }
 
     fun onDisplayChanged(st: DisplayController.State) {
-        if (mode == "root_surface_control" && RootBridge.alive && RootBridge.capPort > 0) {
+        if (mode == "root_surface_control" && RootBridge.alive && RootBridge.capPort > 0 && !RootBridge.rootCaptureFailed) {
+            switching = true
             captureDisplayId = st.displayId
             realW = st.width
             realH = st.height
@@ -110,12 +118,29 @@ object Screen {
                 st.displayId, st.width, st.height, st.layerStack,
                 Cfg.streamMaxW(), Cfg.streamFps(), Cfg.streamJpegQ()
             )
+            onStatusChanged?.invoke()
             return
         }
         if (mp != null && captureDisplayId != st.displayId) {
-            lastError = "ActiveDisplay changed to ${st.displayId}; MediaProjection requires re-consent on that display"
-            Cfg.lastError = lastError
+            switching = true
+            lastError = "Display changed to ${st.displayId}; requesting projection on Display ${st.displayId}"
+            Cfg.lastError = ""
             onRevokedOrNeedsRegrant?.invoke(st.displayId)
+            val c = appCtx
+            if (c != null) {
+                try {
+                    val i = Intent(c, ProjectionActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .putExtra(ProjectionActivity.EXTRA_DISPLAY, st.displayId)
+                    if (android.os.Build.VERSION.SDK_INT >= 26 && st.displayId != Display.DEFAULT_DISPLAY) {
+                        val opts = android.app.ActivityOptions.makeBasic().setLaunchDisplayId(st.displayId).toBundle()
+                        c.startActivity(i, opts)
+                    } else {
+                        c.startActivity(i)
+                    }
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
@@ -155,22 +180,24 @@ object Screen {
             try {
                 val sock = Socket("127.0.0.1", port)
                 sock.tcpNoDelay = true
-                sock.soTimeout = 10_000
+                sock.soTimeout = 0 // never disconnect an idle screen on read timeout
                 rootSocket = sock
                 val dis = DataInputStream(BufferedInputStream(sock.getInputStream(), 128 * 1024))
                 while (rootReaderRunning && running && mode == "root_surface_control") {
                     val len = dis.readInt()
+                    if (len == 0) continue // keepalive heartbeat from RootDaemon
                     val rw = dis.readInt()
                     val rh = dis.readInt()
                     val cw = dis.readInt()
                     val ch = dis.readInt()
                     val did = dis.readInt()
-                    if (len <= 0 || len > 16 * 1024 * 1024) break
+                    if (len < 0 || len > 16 * 1024 * 1024) break
                     val buf = ByteArray(len)
                     dis.readFully(buf)
                     realW = rw.coerceAtLeast(1)
                     realH = rh.coerceAtLeast(1)
                     captureDisplayId = did
+                    switching = false
                     lock.withLock {
                         latestJpeg = buf
                         latestJpegQ = Cfg.streamJpegQ()
@@ -253,6 +280,7 @@ object Screen {
             }
         }, h)
         running = true
+        switching = false
         h.post {
             readReal()
             build()

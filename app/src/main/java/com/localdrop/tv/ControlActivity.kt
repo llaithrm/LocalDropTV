@@ -72,6 +72,7 @@ class ControlActivity : Activity() {
     private lateinit var dexPadBtn: Button
     private lateinit var showBars: Button
     private lateinit var volHud: TextView
+    private lateinit var dpadOverlay: LinearLayout
 
     private var videoWs: WsClient? = null
     private var inputWs: WsClient? = null
@@ -213,6 +214,10 @@ class ControlActivity : Activity() {
         status.setSingleLine()
         topBar.addView(status, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         modeBtn = tool(topBar, "") { setMode(!direct) }
+        tool(topBar, "📺") {
+            dpadOverlay.visibility = if (dpadOverlay.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        tool(topBar, "🔄") { send(JSONObject().put("action", "switch_display")) }
         tool(topBar, getString(R.string.ctl_fit)) { vp.reset(); applyTransform() }
         tool(topBar, getString(R.string.ctl_quality)) { pickQuality() }
         tool(topBar, "\u25BE") { setBars(false) }
@@ -297,8 +302,71 @@ class ControlActivity : Activity() {
         sbLp.setMargins(0, Ui.dp(this, 8), Ui.dp(this, 8), 0)
         root.addView(showBars, sbLp)
 
+        dpadOverlay = buildDpadOverlay()
+        dpadOverlay.visibility = View.GONE
+        val dpLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        dpLp.bottomMargin = Ui.dp(this, 68)
+        root.addView(dpadOverlay, dpLp)
+
         setContentView(root)
         setMode(direct)
+    }
+
+    private fun sendDpad(k: String) = send(JSONObject().put("action", "dpad").put("key", k))
+
+    private fun dpadBtn(txt: String, bgCol: Int = Color.argb(230, 30, 41, 59), wDp: Int = 58, hDp: Int = 48, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = txt
+            isAllCaps = false
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            background = Ui.round(bgCol, Ui.dp(this@ControlActivity, 12).toFloat(), 1, Ui.BORDER)
+            setPadding(Ui.dp(this@ControlActivity, 6), 0, Ui.dp(this@ControlActivity, 6), 0)
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ControlActivity, wDp), Ui.dp(this@ControlActivity, hDp)).apply {
+                setMargins(Ui.dp(this@ControlActivity, 4), Ui.dp(this@ControlActivity, 4), Ui.dp(this@ControlActivity, 4), Ui.dp(this@ControlActivity, 4))
+            }
+        }
+    }
+
+    private fun buildDpadOverlay(): LinearLayout {
+        val wrap = Ui.vbox(this)
+        wrap.gravity = Gravity.CENTER_HORIZONTAL
+        wrap.background = Ui.round(Color.argb(225, 11, 18, 32), Ui.dp(this, 18).toFloat(), 1, Ui.ACCENT)
+        val p = Ui.dp(this, 10)
+        wrap.setPadding(p, p, p, p)
+
+        val head = Ui.hbox(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(Ui.text(this, "📺 TV Remote / D-Pad", 13.5f, Ui.ACCENT, true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(dpadBtn("✕", Color.argb(210, 51, 65, 85), 36, 32) { dpadOverlay.visibility = View.GONE })
+        wrap.addView(head, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val rTop = Ui.hbox(this).apply { gravity = Gravity.CENTER }
+        rTop.addView(dpadBtn("◀", wDp = 52, hDp = 42) { sendDpad("back") })
+        rTop.addView(dpadBtn("▲", Color.argb(240, 14, 165, 233), 64, 52) { sendDpad("up") })
+        rTop.addView(dpadBtn("⌂", wDp = 52, hDp = 42) { sendDpad("home") })
+        wrap.addView(rTop)
+
+        val rMid = Ui.hbox(this).apply { gravity = Gravity.CENTER }
+        rMid.addView(dpadBtn("◀", Color.argb(240, 14, 165, 233), 58, 56) { sendDpad("left") })
+        rMid.addView(dpadBtn("OK", Ui.ACCENT, 64, 56) { sendDpad("ok") })
+        rMid.addView(dpadBtn("▶", Color.argb(240, 14, 165, 233), 58, 56) { sendDpad("right") })
+        wrap.addView(rMid)
+
+        val rBot = Ui.hbox(this).apply { gravity = Gravity.CENTER }
+        rBot.addView(dpadBtn("☰", wDp = 52, hDp = 42) { sendDpad("menu") })
+        rBot.addView(dpadBtn("▼", Color.argb(240, 14, 165, 233), 64, 52) { sendDpad("down") })
+        rBot.addView(dpadBtn("▢", wDp = 52, hDp = 42) { sendDpad("recents") })
+        wrap.addView(rBot)
+
+        val rMed = Ui.hbox(this).apply { gravity = Gravity.CENTER }
+        rMed.addView(dpadBtn("🔉", wDp = 46, hDp = 38) { sendDpad("vol_down") })
+        rMed.addView(dpadBtn("🔇", wDp = 46, hDp = 38) { sendDpad("mute") })
+        rMed.addView(dpadBtn("🔊", wDp = 46, hDp = 38) { sendDpad("vol_up") })
+        rMed.addView(dpadBtn("⏯", wDp = 46, hDp = 38) { sendDpad("playpause") })
+        wrap.addView(rMed)
+        return wrap
     }
 
     private fun setBars(show: Boolean) {

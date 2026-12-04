@@ -144,7 +144,22 @@ object RootDaemon {
                         s.tcpNoDelay = true
                         s.sendBufferSize = 256 * 1024
                         try { capClientOut?.close() } catch (_: Throwable) {}
-                        capClientOut = DataOutputStream(BufferedOutputStream(s.getOutputStream(), 65536))
+                        val dos = DataOutputStream(BufferedOutputStream(s.getOutputStream(), 65536))
+                        capClientOut = dos
+                        // Keepalive thread sends len=0 header every 4s so idle screens never timeout
+                        thread(isDaemon = true, name = "root-cap-ka") {
+                            try {
+                                while (capClientOut === dos && !ss.isClosed) {
+                                    Thread.sleep(4000)
+                                    if (capClientOut !== dos) break
+                                    synchronized(dos) {
+                                        dos.writeInt(0)
+                                        dos.flush()
+                                    }
+                                }
+                            } catch (_: Throwable) {
+                            }
+                        }
                     } catch (_: Throwable) {
                         if (ss.isClosed) break
                     }
@@ -315,7 +330,15 @@ object RootDaemon {
             }
             else -> {
                 val r1 = injectM(MotionEvent.ACTION_DOWN, t, MotionEvent.BUTTON_PRIMARY)
-                if (!r1.first) return r1
+                if (!r1.first) {
+                    // Fallback to touchscreen click tagged with Display ID if mouse click rejected
+                    val t1 = buildMotion(t, t, MotionEvent.ACTION_DOWN, x, y, InputDevice.SOURCE_TOUCHSCREEN, MotionEvent.TOOL_TYPE_FINGER, 0)
+                    val ok1 = try { injectEvent(t1, did) } finally { t1.recycle() }
+                    if (!ok1.first) return r1
+                    try { Thread.sleep(25) } catch (_: InterruptedException) {}
+                    val t2 = buildMotion(t, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, InputDevice.SOURCE_TOUCHSCREEN, MotionEvent.TOOL_TYPE_FINGER, 0)
+                    return try { injectEvent(t2, did) } finally { t2.recycle() }
+                }
                 try { Thread.sleep(25) } catch (_: InterruptedException) {}
                 val r2 = injectM(MotionEvent.ACTION_UP, t, 0)
                 injectM(MotionEvent.ACTION_HOVER_MOVE, SystemClock.uptimeMillis(), 0)

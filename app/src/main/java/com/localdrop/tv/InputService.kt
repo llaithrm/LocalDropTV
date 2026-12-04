@@ -91,7 +91,10 @@ class InputService : AccessibilityService() {
         pad.abort()
     }
 
-    private fun targetDisplayId(): Int = if (Screen.running) Screen.captureDisplayId else Util.resolveDisplayId(this)
+    private fun targetDisplayId(): Int {
+        if (Build.VERSION.SDK_INT < 30) return Display.DEFAULT_DISPLAY
+        return DisplayController.state.displayId
+    }
 
     private fun newBuilder(): GestureDescription.Builder {
         val b = GestureDescription.Builder()
@@ -808,4 +811,82 @@ class InputService : AccessibilityService() {
     fun padClick(button: String) = onMain { pad.click(button) }
     fun padScroll(dy: Float, dx: Float) = onMain { pad.scroll(dy, dx) }
     fun padDrag(down: Boolean) = onMain { pad.drag(down) }
+
+    // ------------------------------------------------------------------ D-Pad / TV Remote fallback (Phone / No-Root)
+    private fun findFirstFocusable(n: AccessibilityNodeInfo?, depth: Int = 0): AccessibilityNodeInfo? {
+        if (n == null || depth > 14) return null
+        if (n.isFocusable || n.isClickable) return n
+        for (i in 0 until n.childCount) {
+            val hit = findFirstFocusable(n.getChild(i), depth + 1)
+            if (hit != null) return hit
+        }
+        return null
+    }
+
+    fun dpad(dir: String) {
+        onMain {
+            val root = rootInActiveWindow
+            when (dir.lowercase()) {
+                "back" -> { global(GLOBAL_ACTION_BACK); return@onMain }
+                "home" -> { global(GLOBAL_ACTION_HOME); return@onMain }
+                "recents" -> { global(GLOBAL_ACTION_RECENTS); return@onMain }
+                "notifications" -> { global(GLOBAL_ACTION_NOTIFICATIONS); return@onMain }
+                "quick" -> { global(GLOBAL_ACTION_QUICK_SETTINGS); return@onMain }
+                "ok", "center", "enter" -> {
+                    val cur = root?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                        ?: root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    if (cur != null) {
+                        if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                            gestures++
+                            return@onMain
+                        }
+                        val b = android.graphics.Rect()
+                        cur.getBoundsInScreen(b)
+                        if (!b.isEmpty) {
+                            gesture(listOf(Stroke(listOf(floatArrayOf(b.exactCenterX(), b.exactCenterY())), 0, 45)))
+                            return@onMain
+                        }
+                    }
+                    enter()
+                    return@onMain
+                }
+            }
+            val fdir = when (dir.lowercase()) {
+                "up" -> View.FOCUS_UP
+                "down" -> View.FOCUS_DOWN
+                "left" -> View.FOCUS_LEFT
+                "right" -> View.FOCUS_RIGHT
+                else -> return@onMain
+            }
+            val cur = root?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                ?: root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                ?: findFirstFocusable(root)
+            val next = try { cur?.focusSearch(fdir) } catch (_: Exception) { null }
+            if (next != null && next !== cur) {
+                next.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+                next.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                gestures++
+                return@onMain
+            }
+            if (cur != null && (root?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) == null)) {
+                cur.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+                cur.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                gestures++
+                return@onMain
+            }
+            // Fallback directional swipe on content if window has no focusable nodes
+            val sz = Util.displaySize(this, Display.DEFAULT_DISPLAY)
+            val cx = sz[0] * 0.5f
+            val cy = sz[1] * 0.5f
+            val dx = sz[0] * 0.22f
+            val dy = sz[1] * 0.20f
+            val pts = when (fdir) {
+                View.FOCUS_UP -> listOf(floatArrayOf(cx, cy - dy), floatArrayOf(cx, cy + dy))
+                View.FOCUS_DOWN -> listOf(floatArrayOf(cx, cy + dy), floatArrayOf(cx, cy - dy))
+                View.FOCUS_LEFT -> listOf(floatArrayOf(cx - dx, cy), floatArrayOf(cx + dx, cy))
+                else -> listOf(floatArrayOf(cx + dx, cy), floatArrayOf(cx - dx, cy))
+            }
+            gesture(listOf(Stroke(pts, 0, 180)))
+        }
+    }
 }

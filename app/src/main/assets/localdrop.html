@@ -773,6 +773,11 @@ input[type=checkbox]{accent-color:var(--brand)}
           <b id="ctrlScrTitle">شاشة الحاسوب</b>
           <small id="ctrlScrSub">بث حي سريع</small>
         </div>
+        <div class="ctrl-tile" onclick="openRemoteOverlay('remote')">
+          <div class="big">📺</div>
+          <b>ريموت واتجاهات</b>
+          <small>أسهم TV + OK + اختصارات</small>
+        </div>
         <div class="ctrl-tile" onclick="openShortcutsModal()">
           <div class="big">🚀</div>
           <b id="ctrlScTitle">الاختصارات</b>
@@ -808,11 +813,18 @@ input[type=checkbox]{accent-color:var(--brand)}
         <div class="st-err" id="studioErrTxt"></div>
 
         <div class="st-sec">
-          <div class="st-hd"><span>1️⃣ [Control: Mouse / Touch]</span></div>
+          <div class="st-hd"><span>1️⃣ [Control: Mouse / Touch / Remote D-Pad]</span></div>
           <div class="st-row">
             <button class="btn primary sm" onclick="openRemoteOverlay('rdp');setRdpTouchMode('pointer')">🖱️ Screen + Mouse</button>
             <button class="btn primary sm" onclick="openRemoteOverlay('rdp');setRdpTouchMode('direct')">👆 Screen + Touch</button>
+            <button class="btn primary sm" onclick="openRemoteOverlay('remote')">📺 TV Remote + D-Pad</button>
             <button class="btn sm" onclick="openRemoteOverlay('mouse')">🖲️ Touchpad Only</button>
+          </div>
+          <div class="st-row" style="margin-top:4px">
+            <span style="font-size:11.5px;color:var(--muted)">تبديل الشاشة الآن:</span>
+            <button class="btn sm" onclick="studioCmd('set_control_mode',{mode:'auto'})">🔄 تلقائي</button>
+            <button class="btn sm" onclick="studioCmd('set_control_mode',{mode:'phone'})">📱 الهاتف (D0)</button>
+            <button class="btn sm" onclick="studioCmd('set_control_mode',{mode:'dex'})">🖥️ DeX (D1)</button>
           </div>
         </div>
 
@@ -890,8 +902,9 @@ input[type=checkbox]{accent-color:var(--brand)}
     <div class="fs-seg" id="fsModeSeg">
       <button data-mode="mouse" class="on" title="لوحة اللمس">🖱️<span>ماوس</span></button>
       <button data-mode="rdp" title="شاشة الحاسوب">🖥️<span>شاشة</span></button>
+      <button data-mode="remote" title="ريموت والاتجاهات">📺<span>ريموت</span></button>
     </div>
-    <span class="fs-disp" id="fsDispBadge">AUTO</span>
+    <span class="fs-disp" id="fsDispBadge" onclick="studioCmd('switch_display')" title="اضغط للتبديل بين الهاتف و DeX" style="cursor:pointer">AUTO</span>
     <button class="fs-stat" id="fsStat" onclick="triggerSelfHeal(true)" title="حالة الاتصال - اضغط لإعادة الاتصال"><i class="sd"></i><b id="fsStatTxt">...</b></button>
     <button class="fs-ibtn" id="fsKbBtn" onclick="toggleFsKb()" title="كيبورد مباشر">⌨️</button>
     <button class="fs-ibtn" id="fsToolsBtn" onclick="toggleSheet()" title="الأدوات والإعدادات">⚙️</button>
@@ -985,7 +998,82 @@ input[type=checkbox]{accent-color:var(--brand)}
       <div class="rdp-arrow" id="rdpArrow"></div>
       <div class="zoom-badge" id="zoomBadge">1×</div>
       <div class="side-scroll-strip" id="sideScrollRdp" title="شريط التمرير السريع"></div>
-      
+    </div>
+
+    <!-- وضع الريموت الكامل + الاتجاهات (Phone & DeX) -->
+    <div class="remote-surface" id="remoteSurface" style="display:none">
+      <style>
+        .remote-surface{position:relative;flex:1;width:100%;height:100%;overflow-y:auto;padding:14px 12px 92px;display:flex;flex-direction:column;align-items:center;gap:12px;background:radial-gradient(circle at top,#0f2338,#070d17);color:#f8fafc;touch-action:manipulation}
+        .rm-bar{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;width:100%;max-width:420px}
+        .rm-pill{background:rgba(15,23,42,.9);border:1px solid rgba(56,189,248,.35);color:#cbd5e1;border-radius:10px;padding:7px 11px;font-size:12px;font-weight:700;cursor:pointer}
+        .rm-pill.on,.rm-pill:active{background:#0284c7;color:#fff;border-color:#38bdf8}
+        .rm-dpad{display:grid;grid-template-columns:repeat(3,72px);grid-template-rows:repeat(3,64px);gap:10px;padding:16px;background:rgba(15,23,42,.75);border:1px solid rgba(148,163,184,.22);border-radius:36px;box-shadow:0 12px 34px rgba(0,0,0,.45)}
+        .rm-dir,.rm-ok{border:1px solid rgba(148,163,184,.28);border-radius:18px;font-size:20px;font-weight:900;color:#fff;background:#1e293b;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;user-select:none}
+        .rm-dir:active,.rm-btn:active{transform:scale(.94);background:#0ea5e9;border-color:#7dd3fc}
+        .rm-ok{background:linear-gradient(135deg,#0ea5e9,#0369a1);border-color:#38bdf8;font-size:17px;border-radius:24px}
+        .rm-ok:active{transform:scale(.94);filter:brightness(1.15)}
+        .rm-corner{background:rgba(15,23,42,.92);font-size:13px}
+        .rm-grid{display:grid;grid-template-columns:repeat(4,minmax(64px,1fr));gap:8px;width:100%;max-width:420px}
+        .rm-btn{background:#111c2d;border:1px solid rgba(148,163,184,.22);color:#e2e8f0;border-radius:12px;padding:10px 6px;font-size:12px;font-weight:700;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:3px;user-select:none}
+        .rm-btn b{font-size:16px}
+        .mini-dpad{position:absolute;bottom:76px;left:12px;z-index:25;background:rgba(9,16,29,.88);backdrop-filter:blur(8px);border:1px solid rgba(56,189,248,.45);border-radius:20px;padding:8px;display:none;flex-direction:column;gap:5px;box-shadow:0 8px 26px rgba(0,0,0,.5)}
+        .mini-dpad.show{display:flex}
+        .mini-dpad .mr{display:flex;gap:5px;justify-content:center}
+        .mini-dpad button{width:42px;height:38px;border-radius:10px;border:1px solid rgba(148,163,184,.3);background:#1e293b;color:#fff;font-size:14px;font-weight:800;cursor:pointer}
+        .mini-dpad button.ok{background:#0284c7;border-color:#38bdf8}
+        .fs-minipad-fab{position:absolute;left:12px;bottom:14px;z-index:24;width:40px;height:40px;border-radius:50%;border:1px solid rgba(56,189,248,.45);background:rgba(15,23,42,.75);color:#fff;font-size:18px;display:none;align-items:center;justify-content:center;cursor:pointer}
+        #fsRemote[data-mode="rdp"] .fs-minipad-fab{display:flex}
+      </style>
+      <div class="rm-bar">
+        <button class="rm-pill" onclick="studioCmd('set_control_mode',{mode:'auto'})">🔄 تلقائي (Auto)</button>
+        <button class="rm-pill" onclick="studioCmd('set_control_mode',{mode:'phone'})">📱 الهاتف (D0)</button>
+        <button class="rm-pill" onclick="studioCmd('set_control_mode',{mode:'dex'})">🖥️ شاشة DeX (D1)</button>
+        <button class="rm-pill" onclick="setRemoteSubMode('rdp')">👁️ عرض البث</button>
+      </div>
+
+      <div class="rm-dpad">
+        <button class="rm-dir rm-corner" onclick="sendDpad('back')"><span>◀</span><small style="font-size:10px">رجوع</small></button>
+        <button class="rm-dir" data-dpad="up">▲</button>
+        <button class="rm-dir rm-corner" onclick="sendDpad('home')"><span>⌂</span><small style="font-size:10px">الرئيسية</small></button>
+
+        <button class="rm-dir" data-dpad="left">◀</button>
+        <button class="rm-ok" onclick="sendDpad('ok')">OK</button>
+        <button class="rm-dir" data-dpad="right">▶</button>
+
+        <button class="rm-dir rm-corner" onclick="sendDpad('menu')"><span>☰</span><small style="font-size:10px">قائمة</small></button>
+        <button class="rm-dir" data-dpad="down">▼</button>
+        <button class="rm-dir rm-corner" onclick="sendDpad('recents')"><span>▢</span><small style="font-size:10px">الأخيرة</small></button>
+      </div>
+
+      <div class="rm-grid">
+        <button class="rm-btn" data-dpad="vol_up"><b>🔊</b><span>صوت +</span></button>
+        <button class="rm-btn" onclick="sendDpad('mute')"><b>🔇</b><span>كتم</span></button>
+        <button class="rm-btn" data-dpad="vol_down"><b>🔉</b><span>صوت −</span></button>
+        <button class="rm-btn" onclick="sendDpad('playpause')"><b>⏯</b><span>تشغيل</span></button>
+
+        <button class="rm-btn" onclick="sendDpad('prev')"><b>⏮</b><span>السابق</span></button>
+        <button class="rm-btn" onclick="sendDpad('next')"><b>⏭</b><span>التالي</span></button>
+        <button class="rm-btn" onclick="sendDpad('ch_up')"><b>⬆</b><span>صفحة +</span></button>
+        <button class="rm-btn" onclick="sendDpad('ch_down')"><b>⬇</b><span>صفحة −</span></button>
+
+        <button class="rm-btn" onclick="openShortcutsModal()"><b>🚀</b><span>التطبيقات</span></button>
+        <button class="rm-btn" onclick="toggleFsKb()"><b>⌨️</b><span>كيبورد</span></button>
+        <button class="rm-btn" onclick="sendDpad('notifications')"><b>🔔</b><span>الإشعارات</span></button>
+        <button class="rm-btn" onclick="sendDpad('screenshot')"><b>📸</b><span>لقطة شاشة</span></button>
+
+        <button class="rm-btn" onclick="studioOpenPhoto()"><b>🖼️</b><span>معرض الصور</span></button>
+        <button class="rm-btn" onclick="studioPlayVideo()"><b>🎬</b><span>فيديو TV</span></button>
+        <button class="rm-btn" onclick="sendDpad('power')"><b>⏻</b><span>الطاقة</span></button>
+        <button class="rm-btn" onclick="studioCmd('show_qr')"><b>📷</b><span>إظهار QR</span></button>
+      </div>
+    </div>
+
+    <!-- أزرار اتجاهات سريعة عائمة فوق الشاشة في وضع البث -->
+    <button class="fs-minipad-fab" id="fsMiniPadFab" onclick="$('#miniDpadDrawer').classList.toggle('show')" title="ريموت اتجاهات سريع">🎮</button>
+    <div class="mini-dpad" id="miniDpadDrawer">
+      <div class="mr"><button onclick="sendDpad('back')">◀</button><button data-dpad="up">▲</button><button onclick="sendDpad('home')">⌂</button></div>
+      <div class="mr"><button data-dpad="left">◀</button><button class="ok" onclick="sendDpad('ok')">OK</button><button data-dpad="right">▶</button></div>
+      <div class="mr"><button onclick="sendDpad('vol_down')">🔉</button><button data-dpad="down">▼</button><button onclick="sendDpad('vol_up')">🔊</button></div>
     </div>
 
     <!-- زر خفيف شفاف جداً لإخفاء كيبورد الهاتف بلمسة واحدة دون أي عناء -->
@@ -2208,13 +2296,15 @@ function closeRemoteOverlay(){
 }
 function setRemoteSubMode(m){
   if(m!==remoteMode)setDragLatch(false);
+  if(m!=='rdp'&&m!=='remote')m='mouse';
   remoteMode=m;
-  if(m!=='rdp')m='mouse';remoteMode=m;
-  const isM=m==='mouse',isR=m==='rdp';
+  const isM=m==='mouse',isR=m==='rdp',isRm=m==='remote';
   $('#fsRemote').dataset.mode=m;
   document.querySelectorAll('#fsModeSeg button').forEach(b=>b.classList.toggle('on',b.dataset.mode===m));
   $('#padSurface').style.display=isM?'flex':'none';
   $('#rdpStage').style.display=isR?'flex':'none';
+  if($('#remoteSurface'))$('#remoteSurface').style.display=isRm?'flex':'none';
+  if(!isR&&$('#miniDpadDrawer'))$('#miniDpadDrawer').classList.remove('show');
   updateDock();
   toggleSheet(false);
   if(isR){
@@ -2224,7 +2314,19 @@ function setRemoteSubMode(m){
   touchPop(false);
   riBadge();
 }
-window.toggleRemoteSubMode=()=>setRemoteSubMode(remoteMode==='mouse'?'rdp':'mouse');
+window.toggleRemoteSubMode=()=>setRemoteSubMode(remoteMode==='mouse'?'rdp':remoteMode==='rdp'?'remote':'mouse');
+window.sendDpad=key=>{sendRemoteInput({action:'dpad',key});vib(8)};
+(function(){
+  let holdT=0,repT=0,el=null;
+  const stop=()=>{clearTimeout(holdT);clearInterval(repT);holdT=repT=0;el=null};
+  document.addEventListener('pointerdown',e=>{
+    const b=e.target.closest('[data-dpad]');if(!b)return;
+    stop();el=b;const k=b.dataset.dpad;
+    window.sendDpad(k);
+    holdT=setTimeout(()=>{repT=setInterval(()=>{if(el)window.sendDpad(k)},115)},360);
+  });
+  ['pointerup','pointercancel','pointerleave'].forEach(ev=>document.addEventListener(ev,stop));
+})();
 // the click dock is needed for the touchpad and for the screen view in "precise pointer" mode only
 function updateDock(){
   const show=remoteMode==='mouse'||(remoteMode==='rdp'&&rdpTouchMode==='pointer');
@@ -3063,10 +3165,10 @@ bindTouchpad($('#padSurface'),{skip:e=>!!e.target.closest('.side-scroll-strip'),
   // 1) precise pointer: same gestures as the touchpad
   bindTouchpad(stage,{skip:e=>blocked(e)||rdpTouchMode!=='pointer',twoFinger:panWhenZoomed,pinch:pinchView});
 
-  // 2) direct touch: in Android mode sends true mapped Touch events {action:'touch', phase:'down|move|up|tap', x, y, width, height}
-  let D=null,dHold=0,dLastX=0,dLastY=0,dMaxF=0,dLastD=0,dMode='',dPinch=0,dPan=0;
+  // 2) direct touch: single tap waits cleanly for touchend (phase:'tap'), drag begins after SLOP (phase:'down'->'move'->'up')
+  let D=null,dHold=0,dLastX=0,dLastY=0,dMaxF=0,dLastD=0,dMode='',dPinch=0,dPan=0,lastMoveSent=0;
   const two=tl=>({cx:(tl[0].clientX+tl[1].clientX)/2,cy:(tl[0].clientY+tl[1].clientY)/2,d:Math.hypot(tl[0].clientX-tl[1].clientX,tl[0].clientY-tl[1].clientY)});
-  const dSkip=e=>blocked(e)||rdpTouchMode!=='direct';
+  const dSkip=e=>blocked(e)||rdpTouchMode!=='direct'||!!e.target.closest('.mini-dpad,.fs-minipad-fab');
   const showDot=p=>{curDot.style.left=p.px+'px';curDot.style.top=p.py+'px';curDot.style.display='block'};
   const sendDirectTouch=(phase,p)=>sendRemoteInput({action:'touch',phase,nx:+p.nx.toFixed(5),ny:+p.ny.toFixed(5),x:Math.round(p.nx*1000),y:Math.round(p.ny*1000),ctrl_w:1000,ctrl_h:1000});
   stage.addEventListener('touchstart',e=>{
@@ -3074,11 +3176,10 @@ bindTouchpad($('#padSurface'),{skip:e=>!!e.target.closest('.side-scroll-strip'),
     const cnt=e.touches.length;dMaxF=Math.max(dMaxF,cnt);
     if(cnt===1&&e.changedTouches.length===1&&!D){
       const t=e.touches[0],p=clientToNorm(t.clientX,t.clientY);if(!p)return;
-      D={x0:t.clientX,y0:t.clientY,t0:performance.now(),down:false,right:false,moved:false,lastP:p};
+      D={x0:t.clientX,y0:t.clientY,t0:performance.now(),down:false,right:false,moved:false,startP:p,lastP:p};
       showDot(p);
-      if(isAndroidHost){sendDirectTouch('down',p);D.down=true}
-      else{sendAbs(p.nx,p.ny)}
-      clearTimeout(dHold);dHold=setTimeout(()=>{if(D&&!D.moved){D.right=true;vib(15)}},520);
+      if(!isAndroidHost)sendAbs(p.nx,p.ny);
+      clearTimeout(dHold);dHold=setTimeout(()=>{if(D&&!D.moved&&!D.down){D.right=true;vib(15)}},520);
     }else if(cnt>=2){
       clearTimeout(dHold);
       if(D&&D.down){
@@ -3096,11 +3197,21 @@ bindTouchpad($('#padSurface'),{skip:e=>!!e.target.closest('.side-scroll-strip'),
       const t=e.touches[0];
       if(!D.moved&&Math.hypot(t.clientX-D.x0,t.clientY-D.y0)>=SLOP){
         D.moved=true;clearTimeout(dHold);
-        if(!isAndroidHost&&!D.right){D.down=true;flushAbs();sendRemoteInput({action:'down',button:mapBtn('left')});setDragUI(true)}
+        if(!D.right){
+          D.down=true;setDragUI(true);
+          if(isAndroidHost){sendDirectTouch('down',D.startP);lastMoveSent=performance.now()}
+          else{flushAbs();sendRemoteInput({action:'down',button:mapBtn('left')})}
+        }
       }
       if(D.moved){
         const p=clientToNorm(t.clientX,t.clientY);
-        if(p){D.lastP=p;showDot(p);if(isAndroidHost)sendDirectTouch('move',p);else sendAbs(p.nx,p.ny)}
+        if(p){
+          D.lastP=p;showDot(p);
+          if(isAndroidHost){
+            const nowT=performance.now();
+            if(D.down&&nowT-lastMoveSent>=18){lastMoveSent=nowT;sendDirectTouch('move',p)}
+          }else{sendAbs(p.nx,p.ny)}
+        }
       }
     }else if(e.touches.length>=2){
       const g=two(e.touches),dx=g.cx-dLastX,dy=g.cy-dLastY,prevD=dLastD;dLastX=g.cx;dLastY=g.cy;dLastD=g.d;
@@ -3115,9 +3226,11 @@ bindTouchpad($('#padSurface'),{skip:e=>!!e.target.closest('.side-scroll-strip'),
     clearTimeout(dHold);curDot.style.display='none';
     if(D&&e.type!=='touchcancel'){
       if(isAndroidHost){
-        const endP=D.lastP||{nx:0.5,ny:0.5};
-        if(D.down)sendDirectTouch('up',endP);
-        if(D.right&&!D.moved)sendRemoteInput({action:'click',button:mapBtn('right'),nx:endP.nx,ny:endP.ny});
+        const endP=D.lastP||D.startP||{nx:0.5,ny:0.5};
+        if(D.down){sendDirectTouch('up',endP);setDragUI(false)}
+        else if(dMaxF>=2&&!D.moved)sendRemoteInput({action:'click',button:mapBtn('right'),nx:endP.nx,ny:endP.ny});
+        else if(D.right)sendDirectTouch('long',endP);
+        else if(!D.moved)sendDirectTouch('tap',endP);
       }else{
         if(D.down){sendRemoteInput({action:'up',button:mapBtn('left')});setDragUI(false)}
         else if(dMaxF>=2){if(!D.moved)sendRemoteInput({action:'click',button:mapBtn('right')})}
@@ -3291,7 +3404,7 @@ $('#padSurface').addEventListener('touchstart',()=>{
 
 // deep link: localdrop.html#remote=mouse|rdp opens straight into the remote control
 function openFromHash(){
-  const m=/(?:^|[#&?])remote=(mouse|rdp)/.exec(location.hash);
+  const m=/(?:^|[#&?])remote=(mouse|rdp|remote)/.exec(location.hash);
   if(m)setTimeout(()=>openRemoteOverlay(m[1]),400);
 }
 window.addEventListener('hashchange',openFromHash);
