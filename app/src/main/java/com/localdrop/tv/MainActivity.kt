@@ -209,7 +209,7 @@ class MainActivity : Activity() {
         updateContent(lastUrl)
 
         box.addView(img, LinearLayout.LayoutParams(Ui.dp(this, 210), Ui.dp(this, 210)).apply {
-            bottomMargin = Ui.dp(this, 10)
+            bottomMargin = Ui.dp(this@MainActivity, 10)
         })
         box.addView(urlTv)
         box.addView(modeTv)
