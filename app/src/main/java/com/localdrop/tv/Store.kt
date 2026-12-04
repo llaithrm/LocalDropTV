@@ -253,7 +253,7 @@ object Store {
         if (cached.isFile && cached.length() > 0L) {
             return try { cached.readBytes() } catch (_: Exception) { null }
         }
-        val bmp: Bitmap? = try {
+        val bmp: Bitmap = (try {
             if (cat == "image") {
                 val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(f.absolutePath, o)
@@ -272,7 +272,7 @@ object Store {
             }
         } catch (_: Exception) {
             null
-        } ?: return null
+        }) ?: return null
 
         return try {
             val maxDim = maxOf(bmp.width, bmp.height).coerceAtLeast(1)
