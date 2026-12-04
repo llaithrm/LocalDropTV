@@ -64,6 +64,9 @@ class MainActivity : Activity() {
         private const val REQ_QR = 14
         private const val REQ_SAVE_AS = 15
         private const val REQ_CHAT_FILE = 16
+        private var activeRef: java.lang.ref.WeakReference<MainActivity>? = null
+
+        fun activeInstance(): MainActivity? = activeRef?.get()
 
         fun urisFrom(data: Intent): List<Uri> {
             val out = ArrayList<Uri>()
@@ -85,9 +88,11 @@ class MainActivity : Activity() {
     private var lastConfigWidth = 0
     private var pendingSaveItem: Db.Item? = null
     private var qrShownThisLaunch = false
+    private var qrDlg: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        activeRef = java.lang.ref.WeakReference(this)
         StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().build())
         Cfg.init(this)
         Store.init(this)
@@ -144,6 +149,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        activeRef = java.lang.ref.WeakReference(this)
         updateHeaderStatus()
         if (tab == TAB_HOST || tab == TAB_INBOX || tab == TAB_CHAT) showTab(tab)
         Ui.main.removeCallbacks(liveTicker)
@@ -153,6 +159,89 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         Ui.main.removeCallbacks(liveTicker)
+    }
+
+    override fun onDestroy() {
+        try { qrDlg?.dismiss() } catch (_: Exception) {}
+        qrDlg = null
+        if (activeRef?.get() === this) activeRef = null
+        super.onDestroy()
+    }
+
+    fun showQrPopupDialog() {
+        if (isFinishing) return
+        if (qrDlg?.isShowing == true) return
+        val box = Ui.vbox(this)
+        box.gravity = Gravity.CENTER_HORIZONTAL
+        val p = Ui.dp(this, 16)
+        box.setPadding(p, p, p, p)
+
+        val img = ImageView(this).apply {
+            setBackgroundColor(Color.WHITE)
+            val pad = Ui.dp(this@MainActivity, 10)
+            setPadding(pad, pad, pad, pad)
+        }
+        val urlTv = Ui.text(this, "", 15f, Ui.ACCENT, true).apply {
+            gravity = Gravity.CENTER
+            setTextIsSelectable(true)
+        }
+        val modeTv = Ui.text(this, "", 12.5f, Ui.MUTED).apply {
+            gravity = Gravity.CENTER
+        }
+
+        fun updateContent(lastUrl: Array<String>) {
+            val ip = Util.ip()
+            val port = Cfg.activePort
+            val url = "http://$ip:$port"
+            val st = DisplayController.state
+            urlTv.text = "$url\nIP: $ip  ·  Port: $port"
+            modeTv.text = "${st.mode.uppercase()} (D${st.displayId}: ${st.width}×${st.height})  ·  http://${Cfg.mdnsHost()}:$port"
+            if (url != lastUrl[0]) {
+                lastUrl[0] = url
+                try {
+                    val sz = Ui.dp(this, 200)
+                    img.setImageBitmap(BarcodeEncoder().encodeBitmap(url, BarcodeFormat.QR_CODE, sz, sz))
+                } catch (_: Exception) {
+                }
+            }
+        }
+        val lastUrl = arrayOf("")
+        updateContent(lastUrl)
+
+        box.addView(img, LinearLayout.LayoutParams(Ui.dp(this, 210), Ui.dp(this, 210)).apply {
+            bottomMargin = Ui.dp(this, 10)
+        })
+        box.addView(urlTv)
+        box.addView(modeTv)
+
+        val sc = ScrollView(this).apply { addView(box) }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("${Cfg.name} — رمز QR")
+            .setView(sc)
+            .setCancelable(true)
+            .setPositiveButton("إغلاق") { d, _ -> d.dismiss() }
+            .setNeutralButton("عرض على DeX") { _, _ ->
+                val ext = Util.externalDisplay(this)
+                if (ext != null) QrOverlayManager.showDexOverlay(this, ext.id)
+                else Ui.toast(this, "لا توجد شاشة DeX خارجية متصلة")
+            }
+            .create()
+        dlg.setCanceledOnTouchOutside(true)
+        val refreshTick = object : Runnable {
+            override fun run() {
+                if (dlg.isShowing && !isFinishing) {
+                    updateContent(lastUrl)
+                    Ui.main.postDelayed(this, 1000)
+                }
+            }
+        }
+        dlg.setOnDismissListener {
+            Ui.main.removeCallbacks(refreshTick)
+            if (qrDlg === dlg) qrDlg = null
+        }
+        qrDlg = dlg
+        dlg.show()
+        Ui.main.postDelayed(refreshTick, 1000)
     }
 
     private fun s(id: Int, vararg a: Any): String = getString(id, *a)

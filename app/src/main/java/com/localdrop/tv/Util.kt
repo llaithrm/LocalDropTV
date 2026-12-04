@@ -124,9 +124,9 @@ object Cfg {
                 .apply()
         }
 
-    /** Show full-screen QR code when launching the app. */
+    /** Show QR popup automatically on every app launch (first launch always shows it once). */
     var showQrOnLaunch: Boolean
-        get() = p().getBoolean("show_qr_launch", true)
+        get() = p().getBoolean("show_qr_launch", false)
         set(v) = p().edit().putBoolean("show_qr_launch", v).apply()
 
     var firstLaunchDone: Boolean

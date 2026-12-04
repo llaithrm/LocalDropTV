@@ -53,24 +53,23 @@ object QrOverlayManager {
     fun showEverywhere(ctx: Context) {
         val c = ctx.applicationContext
         appCtx = c
-        val st = DisplayController.state
         val ext = Util.externalDisplay(c)
+        val act = MainActivity.activeInstance()
+        val actDid = act?.let { Util.currentDisplayId(it) } ?: -1
 
-        // Show on DeX external display if connected (Display 1+)
-        if (ext != null && !ext.isDefault) {
+        // If MainActivity is open on foreground, show a clean native AlertDialog popup on its window
+        if (act != null && !act.isFinishing) {
+            act.runOnUiThread { act.showQrPopupDialog() }
+        } else {
+            val st = DisplayController.state
+            launchQrActivityOnDisplay(c, if (ext != null && st.displayId == ext.id) ext.id else Display.DEFAULT_DISPLAY)
+        }
+
+        // If DeX secondary display is active (and not already hosting MainActivity's popup), show floating DeX QR card
+        if (ext != null && !ext.isDefault && actDid != ext.id) {
             if (Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(c)) {
                 showDexOverlay(c, ext.id)
-            } else {
-                launchQrActivityOnDisplay(c, ext.id)
             }
-        }
-        // Always allow opening Phone full-screen QrActivity when triggered on phone / default mode
-        if (st.displayId == Display.DEFAULT_DISPLAY || ext == null || Cfg.controlMode == Cfg.MODE_PHONE) {
-            launchQrActivityOnDisplay(c, Display.DEFAULT_DISPLAY)
-        } else {
-            // In DeX mode, ALSO launch on Phone screen if triggered from notification/phone settings?
-            // If launched from Notification/Settings while phone is used as Studio controller, user can scan on TV too!
-            launchQrActivityOnDisplay(c, Display.DEFAULT_DISPLAY)
         }
     }
 
@@ -117,21 +116,35 @@ object QrOverlayManager {
                         setStroke(Ui.dp(dctx, 2), Color.rgb(56, 189, 248))
                     }
                 }
-                val title = TextView(dctx).apply {
-                    text = "${Cfg.name} — TV Studio QR"
-                    setTextColor(Color.WHITE)
-                    textSize = 18f
-                    setTypeface(null, Typeface.BOLD)
-                    gravity = Gravity.CENTER
+                val header = LinearLayout(dctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
                 }
+                val title = TextView(dctx).apply {
+                    text = "${Cfg.name} — QR"
+                    setTextColor(Color.WHITE)
+                    textSize = 17f
+                    setTypeface(null, Typeface.BOLD)
+                }
+                val closeTop = Button(dctx).apply {
+                    text = "✕"
+                    setTextColor(Color.WHITE)
+                    background = GradientDrawable().apply {
+                        setColor(Color.rgb(51, 65, 85))
+                        cornerRadius = Ui.dp(dctx, 8).toFloat()
+                    }
+                    setOnClickListener { hideDexOverlay() }
+                }
+                header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                header.addView(closeTop, LinearLayout.LayoutParams(Ui.dp(dctx, 36), Ui.dp(dctx, 34)))
                 val img = ImageView(dctx).apply {
                     setBackgroundColor(Color.WHITE)
-                    val p = Ui.dp(dctx, 10)
+                    val p = Ui.dp(dctx, 8)
                     setPadding(p, p, p, p)
                 }
                 val addr = TextView(dctx).apply {
                     setTextColor(Color.rgb(56, 189, 248))
-                    textSize = 16f
+                    textSize = 15f
                     typeface = Typeface.MONOSPACE
                     setTypeface(typeface, Typeface.BOLD)
                     gravity = Gravity.CENTER
@@ -142,7 +155,8 @@ object QrOverlayManager {
                     gravity = Gravity.CENTER
                 }
                 val close = Button(dctx).apply {
-                    text = "Close"
+                    text = "إغلاق"
+                    isAllCaps = false
                     setTextColor(Color.WHITE)
                     background = GradientDrawable().apply {
                         setColor(Color.rgb(51, 65, 85))
@@ -150,21 +164,23 @@ object QrOverlayManager {
                     }
                     setOnClickListener { hideDexOverlay() }
                 }
-                root.addView(title)
-                root.addView(img, LinearLayout.LayoutParams(Ui.dp(dctx, 240), Ui.dp(dctx, 240)).apply {
-                    topMargin = Ui.dp(dctx, 12)
-                    bottomMargin = Ui.dp(dctx, 12)
+                root.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                root.addView(img, LinearLayout.LayoutParams(Ui.dp(dctx, 210), Ui.dp(dctx, 210)).apply {
+                    topMargin = Ui.dp(dctx, 10)
+                    bottomMargin = Ui.dp(dctx, 10)
                 })
                 root.addView(addr)
                 root.addView(mode, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     topMargin = Ui.dp(dctx, 4)
-                    bottomMargin = Ui.dp(dctx, 12)
+                    bottomMargin = Ui.dp(dctx, 10)
                 })
                 root.addView(close)
 
                 val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
-                val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                 val lp = WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.WRAP_CONTENT,

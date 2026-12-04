@@ -8,18 +8,21 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.google.zxing.BarcodeFormat
 import com.journeyapps.barcodescanner.BarcodeEncoder
 import java.lang.ref.WeakReference
 
 /**
- * Full-screen QR display (Phone or DeX) showing `http://[PHONE_IP]:[PORT]`
- * and manual IP:Port entry underneath. Auto-updates whenever IP, Port, or Mode changes.
+ * Clean dismissible popup dialog showing `http://[PHONE_IP]:[PORT]` QR and selectable address.
+ * Tapping outside the card, pressing ✕ / Close, or pressing Back closes immediately (never locks screen).
  */
 class QrActivity : Activity() {
     companion object {
@@ -51,27 +54,63 @@ class QrActivity : Activity() {
         Cfg.init(this)
         DisplayController.init(this)
         activeRef = WeakReference(this)
+        setFinishOnTouchOutside(true)
         if (Cfg.keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.rgb(9, 14, 24))
-            val p = Ui.dp(this@QrActivity, 24)
-            setPadding(p, p, p, p)
+        val backdrop = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(175, 4, 9, 18))
+            val pad = Ui.dp(this@QrActivity, 20)
+            setPadding(pad, pad, pad, pad)
+            setOnClickListener {
+                Cfg.firstLaunchDone = true
+                finish()
+            }
         }
 
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            val pad = Ui.dp(this@QrActivity, 18)
+            setPadding(pad, pad, pad, pad)
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(15, 23, 42))
+                cornerRadius = Ui.dp(this@QrActivity, 18).toFloat()
+                setStroke(Ui.dp(this@QrActivity, 2), Color.rgb(56, 189, 248))
+            }
+            // Swallow clicks inside the popup card so only outside taps close
+            setOnClickListener { }
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         titleTv = TextView(this).apply {
             text = Cfg.name
             setTextColor(Color.WHITE)
-            textSize = 22f
+            textSize = 18f
             setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER
         }
+        val topClose = Button(this).apply {
+            text = "✕"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(51, 65, 85))
+                cornerRadius = Ui.dp(this@QrActivity, 10).toFloat()
+            }
+            setOnClickListener {
+                Cfg.firstLaunchDone = true
+                finish()
+            }
+        }
+        headerRow.addView(titleTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        headerRow.addView(topClose, LinearLayout.LayoutParams(Ui.dp(this, 38), Ui.dp(this, 36)))
+
         val subTv = TextView(this).apply {
-            text = "Scan from another phone to open the Studio Remote Controller"
+            text = "امسح الرمز من الهاتف المتحكم لفتح صفحة الاستوديو"
             setTextColor(Color.rgb(148, 163, 184))
-            textSize = 14f
+            textSize = 13f
             gravity = Gravity.CENTER
         }
 
@@ -79,18 +118,18 @@ class QrActivity : Activity() {
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 setColor(Color.WHITE)
-                cornerRadius = Ui.dp(this@QrActivity, 18).toFloat()
+                cornerRadius = Ui.dp(this@QrActivity, 14).toFloat()
             }
-            val p = Ui.dp(this@QrActivity, 14)
+            val p = Ui.dp(this@QrActivity, 10)
             setPadding(p, p, p, p)
         }
         qrImg = ImageView(this)
-        val qrPx = Ui.dp(this, 260)
+        val qrPx = Ui.dp(this, 200)
         qrWrap.addView(qrImg, LinearLayout.LayoutParams(qrPx, qrPx))
 
         urlTv = TextView(this).apply {
             setTextColor(Color.rgb(56, 189, 248))
-            textSize = 19f
+            textSize = 16.5f
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
@@ -99,7 +138,7 @@ class QrActivity : Activity() {
 
         infoTv = TextView(this).apply {
             setTextColor(Color.rgb(203, 213, 225))
-            textSize = 13.5f
+            textSize = 12.5f
             gravity = Gravity.CENTER
             setTextIsSelectable(true)
         }
@@ -109,54 +148,68 @@ class QrActivity : Activity() {
             gravity = Gravity.CENTER
         }
         val dexBtn = Button(this).apply {
-            text = "Show on DeX Screen"
+            text = "عرض على DeX"
+            isAllCaps = false
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
                 setColor(Color.rgb(14, 165, 233))
-                cornerRadius = Ui.dp(this@QrActivity, 12).toFloat()
+                cornerRadius = Ui.dp(this@QrActivity, 10).toFloat()
             }
-            setPadding(Ui.dp(this@QrActivity, 16), Ui.dp(this@QrActivity, 10), Ui.dp(this@QrActivity, 16), Ui.dp(this@QrActivity, 10))
+            setPadding(Ui.dp(this@QrActivity, 14), Ui.dp(this@QrActivity, 8), Ui.dp(this@QrActivity, 14), Ui.dp(this@QrActivity, 8))
             setOnClickListener {
                 val ext = Util.externalDisplay(this@QrActivity)
                 if (ext != null) QrOverlayManager.showDexOverlay(this@QrActivity, ext.id)
-                else Ui.toast(this@QrActivity, "No external DeX/HDMI display connected")
+                else Ui.toast(this@QrActivity, "لا توجد شاشة DeX خارجية متصلة")
             }
         }
         val closeBtn = Button(this).apply {
-            text = "Continue to App"
+            text = "إغلاق"
+            isAllCaps = false
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
-                setColor(Color.rgb(30, 41, 59))
-                cornerRadius = Ui.dp(this@QrActivity, 12).toFloat()
+                setColor(Color.rgb(51, 65, 85))
+                cornerRadius = Ui.dp(this@QrActivity, 10).toFloat()
             }
-            setPadding(Ui.dp(this@QrActivity, 16), Ui.dp(this@QrActivity, 10), Ui.dp(this@QrActivity, 16), Ui.dp(this@QrActivity, 10))
+            setPadding(Ui.dp(this@QrActivity, 18), Ui.dp(this@QrActivity, 8), Ui.dp(this@QrActivity, 18), Ui.dp(this@QrActivity, 8))
             setOnClickListener {
                 Cfg.firstLaunchDone = true
                 finish()
             }
         }
         btnRow.addView(dexBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = Ui.dp(this@QrActivity, 10)
+            marginEnd = Ui.dp(this@QrActivity, 8)
         })
         btnRow.addView(closeBtn)
 
-        root.addView(titleTv)
-        root.addView(subTv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        card.addView(headerRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        card.addView(subTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Ui.dp(this@QrActivity, 4)
+            bottomMargin = Ui.dp(this@QrActivity, 12)
+        })
+        card.addView(qrWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = Ui.dp(this@QrActivity, 12)
+        })
+        card.addView(urlTv)
+        card.addView(infoTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = Ui.dp(this@QrActivity, 6)
-            bottomMargin = Ui.dp(this@QrActivity, 18)
+            bottomMargin = Ui.dp(this@QrActivity, 14)
         })
-        root.addView(qrWrap, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = Ui.dp(this@QrActivity, 18)
-        })
-        root.addView(urlTv)
-        root.addView(infoTv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = Ui.dp(this@QrActivity, 8)
-            bottomMargin = Ui.dp(this@QrActivity, 22)
-        })
-        root.addView(btnRow)
+        card.addView(btnRow)
 
-        setContentView(root)
+        val sc = ScrollView(this).apply {
+            isFillViewport = false
+            addView(card)
+        }
+        val lp = FrameLayout.LayoutParams(Ui.dp(this, 340), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        backdrop.addView(sc, lp)
+        setContentView(backdrop)
         refreshQr()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        Cfg.firstLaunchDone = true
+        finish()
     }
 
     override fun onResume() {
@@ -188,13 +241,13 @@ class QrActivity : Activity() {
 
         titleTv.text = Cfg.name
         urlTv.text = "$url\nIP: $ip   ·   Port: $port"
-        val srv = if (ServerService.http?.running == true) "Server Running" else "Starting Server..."
-        infoTv.text = "$srv  ·  Mode: ${st.mode.uppercase()} (Display ${st.displayId}, ${st.width}×${st.height})\nhttp://${Cfg.mdnsHost()}:$port"
+        val srv = if (ServerService.http?.running == true) "السيرفر يعمل" else "جارٍ تشغيل السيرفر..."
+        infoTv.text = "$srv  ·  ${st.mode.uppercase()} (D${st.displayId}: ${st.width}×${st.height})"
 
         if (url != lastUrl) {
             lastUrl = url
             try {
-                qrImg.setImageBitmap(BarcodeEncoder().encodeBitmap(url, BarcodeFormat.QR_CODE, 520, 520))
+                qrImg.setImageBitmap(BarcodeEncoder().encodeBitmap(url, BarcodeFormat.QR_CODE, 420, 420))
             } catch (_: Exception) {
             }
         }
